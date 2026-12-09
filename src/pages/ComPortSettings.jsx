@@ -3,6 +3,7 @@ import { Button, Card, Field, Notice, PageHeader, SelectField } from '../compone
 import { formatCoordinate } from '../lib/nmea.js'
 import { portLabel } from '../lib/portLabel.js'
 import ServerExitSettings from '../components/ServerExitSettings.jsx'
+import FixMap from '../components/FixMap.jsx'
 import { MAX_LINES, SERIAL_SUPPORTED, useGpsFeed } from '../state/GpsFeedContext.jsx'
 
 const BAUD_OPTIONS = [4800, 9600, 19200, 38400, 57600, 115200].map((v) => ({ value: String(v), label: String(v) }))
@@ -167,7 +168,9 @@ export default function ComPortSettings() {
 
         <Card title="Parsed Location" subtitle="Values from the connected port.">
           <div className="space-y-4">
-            {!last && (
+            {last ? (
+              <FixMap latitude={last.latitude} longitude={last.longitude} trail={gps.trail} />
+            ) : (
               <p className="text-sm text-slate-500">
                 {hasData ? 'No location yet. Waiting for a valid position from the receiver.' : 'No location yet. Connect a port to start.'}
               </p>
