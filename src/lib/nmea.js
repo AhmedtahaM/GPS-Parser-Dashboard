@@ -2,6 +2,18 @@
 
 export const SUPPORTED_TYPES = ['GGA', 'RMC', 'GSA', 'VTG']
 
+// Thresholds for accepting a position. A reading that fails any of them is not shown on the map.
+export const MIN_FIX_QUALITY = 1
+export const MIN_SATELLITES = 4
+export const MAX_HDOP = 5
+// A new position that would need more speed than this, compared with the last accepted one, is a jump.
+export const MAX_SPEED_KMH = 200
+// A jump is held back until this many readings in a row report it. Then the new place is accepted.
+export const JUMP_CONFIRM_COUNT = 3
+
+const MAX_LATITUDE = 90
+const MAX_LONGITUDE = 180
+const EARTH_RADIUS_M = 6371000
 const KNOTS_TO_KMH = 1.852
 
 const FIX_QUALITY = {
@@ -29,6 +41,8 @@ export const EMPTY_FIX = {
   altitude: null,
   speedKmh: null,
   heading: null,
+  // Status from the latest RMC sentence: true when A (valid), false when V (void), null before any RMC.
+  rmcValid: null,
 }
 
 // XOR of every character between $ and *, as two uppercase hex digits.
@@ -51,15 +65,42 @@ function toFloat(text) {
 }
 
 // ddmm.mmmm (2 degree digits) or dddmm.mmmm (3) to signed decimal degrees.
+// Returns null for minutes outside 0 to 59.99, for values out of range, and for a hemisphere that does not match.
 export function parseCoordinate(value, hemisphere, degreeDigits) {
   if (!value || value.length <= degreeDigits) return null
   const degrees = Number(value.slice(0, degreeDigits))
   const minutes = Number(value.slice(degreeDigits))
   if (!Number.isFinite(degrees) || !Number.isFinite(minutes)) return null
+  if (minutes < 0 || minutes >= 60) return null
   const decimal = degrees + minutes / 60
-  if (hemisphere === 'N' || hemisphere === 'E') return decimal
-  if (hemisphere === 'S' || hemisphere === 'W') return -decimal
+  if (degreeDigits === 2) {
+    if (decimal > MAX_LATITUDE) return null
+    if (hemisphere === 'N') return decimal
+    if (hemisphere === 'S') return -decimal
+    return null
+  }
+  if (decimal > MAX_LONGITUDE) return null
+  if (hemisphere === 'E') return decimal
+  if (hemisphere === 'W') return -decimal
   return null
+}
+
+// Distance in meters between two { latitude, longitude } points (haversine formula).
+export function distanceMeters(a, b) {
+  const toRad = (deg) => (deg * Math.PI) / 180
+  const dLat = toRad(b.latitude - a.latitude)
+  const dLng = toRad(b.longitude - a.longitude)
+  const h =
+    Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.latitude)) * Math.cos(toRad(b.latitude)) * Math.sin(dLng / 2) ** 2
+  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)))
+}
+
+// True when getting from prev to next in elapsedMs would need more than MAX_SPEED_KMH.
+// Intervals under one second count as one second, so readings stamped at the same moment cannot hide a jump.
+export function isImpossibleJump(prev, next, elapsedMs) {
+  const hours = Math.max(elapsedMs / 1000, 1) / 3600
+  const kmh = distanceMeters(prev, next) / 1000 / hours
+  return kmh > MAX_SPEED_KMH
 }
 
 // Formats a signed value as an absolute number with a hemisphere letter.
@@ -163,11 +204,19 @@ export function parseNmea(input) {
   return { ok: true, talker, type, data: PARSERS[type](fields) }
 }
 
-// True only for a GGA sentence with fix quality above 0 and both coordinates present.
+// True only for a GGA sentence with a real fix, enough satellites, a usable HDOP and both coordinates present.
 export function hasValidPosition(parsed) {
   if (!parsed?.ok || parsed.type !== 'GGA') return false
   const d = parsed.data
-  return d.fixQuality > 0 && d.latitude !== null && d.longitude !== null
+  return (
+    d.fixQuality >= MIN_FIX_QUALITY &&
+    d.latitude !== null &&
+    d.longitude !== null &&
+    d.satellites !== null &&
+    d.satellites >= MIN_SATELLITES &&
+    d.hdop !== null &&
+    d.hdop <= MAX_HDOP
+  )
 }
 
 // Merges one parsed sentence into the running fix. Empty values keep the old value.
@@ -191,10 +240,11 @@ export function applySentence(fix, parsed) {
       }
     }
     case 'RMC':
-      // Status V (void) means the receiver has no fix, so the sentence is ignored.
-      if (!d.valid) return fix
+      // Status V (void) means the receiver has no fix, so speed and time are not taken from it.
+      if (!d.valid) return { ...fix, rmcValid: false }
       return {
         ...fix,
+        rmcValid: true,
         time: keep(d.time, fix.time),
         speedKmh: keep(d.speedKmh, fix.speedKmh),
         heading: keep(d.course, fix.heading),

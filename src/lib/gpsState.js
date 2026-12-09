@@ -1,5 +1,5 @@
 // GPS state built from lines read off the serial port. Starts empty: nothing is shown until a line arrives.
-import { applySentence, EMPTY_FIX, hasValidPosition, parseNmea } from './nmea.js'
+import { applySentence, EMPTY_FIX, hasValidPosition, isImpossibleJump, JUMP_CONFIRM_COUNT, parseNmea } from './nmea.js'
 
 export const TRAIL_LIMIT = 300
 
@@ -17,6 +17,13 @@ export const INITIAL_GPS_STATE = {
   validGga: null,
   // Counts valid positions, so each one is sent to the server once.
   seq: 0,
+  // Readings in a row that jumped away from lastValid and were held back. See reduceLine.
+  heldJumps: 0,
+}
+
+// Same sentence with the position removed. applySentence then keeps the last accepted position.
+function withoutPosition(parsed) {
+  return { ...parsed, data: { ...parsed.data, latitude: null, longitude: null } }
 }
 
 // Returns the next state for one received line. receivedAt is a time in milliseconds.
@@ -25,17 +32,36 @@ export function reduceLine(state, line, receivedAt) {
   const counted = { ...state, lines: state.lines + 1 }
   if (!parsed.ok) return counted
 
-  const fix = applySentence(state.fix, parsed)
-  const next = { ...counted, fix }
-  if (parsed.type !== 'GGA') return next
-  if (!hasValidPosition(parsed)) return { ...next, hasFix: false }
+  if (parsed.type !== 'GGA') return { ...counted, fix: applySentence(state.fix, parsed) }
 
-  const { latitude, longitude, time } = parsed.data
-  const last = state.trail[state.trail.length - 1]
-  const moved = !last || last.lat !== latitude || last.lng !== longitude
+  // The position is not used while the latest RMC sentence says the receiver has no fix (status V).
+  const position = hasValidPosition(parsed) && state.fix.rmcValid !== false ? parsed.data : null
+  if (position === null) {
+    // Status fields still update, but the position does not move.
+    return { ...counted, fix: applySentence(state.fix, withoutPosition(parsed)), hasFix: false, heldJumps: 0 }
+  }
+
+  // A sudden jump is held back. If the receiver keeps reporting it, the new place is accepted after JUMP_CONFIRM_COUNT readings.
+  const previous = state.lastValid
+  const jump = previous !== null && isImpossibleJump(previous, position, receivedAt - previous.receivedAt)
+  if (jump && state.heldJumps < JUMP_CONFIRM_COUNT) {
+    return {
+      ...counted,
+      fix: applySentence(state.fix, withoutPosition(parsed)),
+      hasFix: true,
+      heldJumps: state.heldJumps + 1,
+    }
+  }
+
+  const fix = applySentence(state.fix, parsed)
+  const { latitude, longitude, time } = position
+  const lastPoint = state.trail[state.trail.length - 1]
+  const moved = !lastPoint || lastPoint.lat !== latitude || lastPoint.lng !== longitude
   return {
-    ...next,
+    ...counted,
+    fix,
     hasFix: true,
+    heldJumps: 0,
     lastValid: {
       latitude,
       longitude,

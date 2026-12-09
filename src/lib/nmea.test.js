@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { applySentence, checksumOf, EMPTY_FIX, formatCoordinate, hasValidPosition, parseNmea } from './nmea.js'
+import { applySentence, checksumOf, distanceMeters, EMPTY_FIX, formatCoordinate, hasValidPosition, isImpossibleJump, parseCoordinate, parseNmea } from './nmea.js'
 import { LineSplitter } from './lineSplitter.js'
 
 // Builds a sentence with the correct checksum for a test body.
@@ -127,5 +127,64 @@ describe('LineSplitter', () => {
     splitter.transform('23*00\r\nsecond', controller)
     splitter.flush(controller)
     expect(out).toEqual(['$GPGGA,123*00', 'second'])
+  })
+})
+
+describe('position acceptance', () => {
+  const accepted = (body) => hasValidPosition(parseNmea(withChecksum(body)))
+  const GOOD = 'GPGGA,123519,4807.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,'
+
+  it('accepts a valid fix with enough satellites and a low HDOP', () => {
+    expect(accepted(GOOD)).toBe(true)
+    expect(accepted('GPGGA,123519,4807.038,N,01131.000,E,2,04,5.0,545.4,M,46.9,M,,')).toBe(true)
+  })
+
+  it('rejects a weak fix: no fix, too few satellites, high or missing HDOP', () => {
+    expect(accepted('GPGGA,123519,4807.038,N,01131.000,E,0,08,0.9,545.4,M,46.9,M,,')).toBe(false)
+    expect(accepted('GPGGA,123519,4807.038,N,01131.000,E,1,03,0.9,545.4,M,46.9,M,,')).toBe(false)
+    expect(accepted('GPGGA,123519,4807.038,N,01131.000,E,1,08,5.1,545.4,M,46.9,M,,')).toBe(false)
+    expect(accepted('GPGGA,123519,4807.038,N,01131.000,E,1,08,,545.4,M,46.9,M,,')).toBe(false)
+    expect(accepted('GPGGA,123519,4807.038,N,01131.000,E,1,,0.9,545.4,M,46.9,M,,')).toBe(false)
+  })
+
+  it('rejects coordinates out of range', () => {
+    // Latitude 99.1 (9906.000) and longitude 200.65 (20039.000) are both impossible.
+    expect(accepted('GPGGA,123519,9906.000,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,')).toBe(false)
+    expect(accepted('GPGGA,123519,4807.038,N,20039.000,E,1,08,0.9,545.4,M,46.9,M,,')).toBe(false)
+    expect(accepted('GPGGA,123519,9100.000,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,')).toBe(false)
+  })
+
+  it('rejects minutes of 60 or more', () => {
+    expect(accepted('GPGGA,123519,4860.000,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,')).toBe(false)
+    expect(accepted('GPGGA,123519,4807.038,N,01165.000,E,1,08,0.9,545.4,M,46.9,M,,')).toBe(false)
+  })
+
+  it('rejects a hemisphere letter that does not match the coordinate', () => {
+    expect(accepted('GPGGA,123519,4807.038,E,01131.000,N,1,08,0.9,545.4,M,46.9,M,,')).toBe(false)
+  })
+
+  it('keeps the edge values 90 degrees latitude and 180 degrees longitude', () => {
+    expect(parseCoordinate('9000.000', 'N', 2)).toBe(90)
+    expect(parseCoordinate('18000.000', 'W', 3)).toBe(-180)
+    expect(parseCoordinate('9000.100', 'N', 2)).toBeNull()
+  })
+})
+
+describe('distanceMeters and isImpossibleJump', () => {
+  it('measures one degree of latitude as about 111 km', () => {
+    const meters = distanceMeters({ latitude: 48, longitude: 11 }, { latitude: 49, longitude: 11 })
+    expect(meters / 1000).toBeGreaterThan(110.5)
+    expect(meters / 1000).toBeLessThan(111.5)
+  })
+
+  it('flags a move faster than 200 km/h and allows a normal move', () => {
+    const start = { latitude: 48.1173, longitude: 11.5167 }
+    // About 111 km in one second.
+    expect(isImpossibleJump(start, { latitude: 49.1173, longitude: 11.5167 }, 1000)).toBe(true)
+    // About 3.7 m in one second.
+    expect(isImpossibleJump(start, { latitude: 48.1175, longitude: 11.5167 }, 1000)).toBe(false)
+    // The same 111 km over one hour is about 111 km/h, which is possible. Over ten minutes it is not.
+    expect(isImpossibleJump(start, { latitude: 49.1173, longitude: 11.5167 }, 3600000)).toBe(false)
+    expect(isImpossibleJump(start, { latitude: 49.1173, longitude: 11.5167 }, 600000)).toBe(true)
   })
 })

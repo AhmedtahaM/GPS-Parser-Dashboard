@@ -4,6 +4,8 @@ import {
   STATUS_BRIDGE_DOWN,
   buildJsonPacket,
   buildPacket,
+  retryDelayMs,
+  shouldRetry,
   statusForBridgeState,
   statusForError,
   testResultText,
@@ -159,5 +161,37 @@ describe('bridge not running text', () => {
   it('says in plain words that the bridge is not running', () => {
     expect(STATUS_BRIDGE_DOWN).toBe('Bridge Not Running')
     expect(BRIDGE_DOWN_TEXT).toMatch(/^Bridge not running\./)
+  })
+})
+
+describe('retryDelayMs', () => {
+  it('waits 2 s, 4 s, 8 s, 16 s and then 30 s at most', () => {
+    expect(retryDelayMs(1)).toBe(2000)
+    expect(retryDelayMs(2)).toBe(4000)
+    expect(retryDelayMs(3)).toBe(8000)
+    expect(retryDelayMs(4)).toBe(16000)
+    expect(retryDelayMs(5)).toBe(30000)
+    expect(retryDelayMs(50)).toBe(30000)
+  })
+
+  it('treats a missing or bad attempt number as the first retry', () => {
+    expect(retryDelayMs(0)).toBe(2000)
+    expect(retryDelayMs(-3)).toBe(2000)
+    expect(retryDelayMs(undefined)).toBe(2000)
+  })
+})
+
+describe('shouldRetry', () => {
+  it('retries only a session that was turned on and had connected', () => {
+    expect(shouldRetry({ args: {}, live: true })).toBe(true)
+  })
+
+  it('does not retry a session that never connected', () => {
+    expect(shouldRetry({ args: {}, live: false })).toBe(false)
+  })
+
+  it('does not retry when forwarding was never turned on or was stopped', () => {
+    expect(shouldRetry(null)).toBe(false)
+    expect(shouldRetry(undefined)).toBe(false)
   })
 })

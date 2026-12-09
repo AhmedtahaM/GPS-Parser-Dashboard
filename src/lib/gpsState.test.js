@@ -121,3 +121,63 @@ describe('overviewSummary', () => {
     expect(summary.lastUpdate).not.toBeNull()
   })
 })
+
+describe('reduceLine with jumps and RMC status', () => {
+  // About 111 km north of FIX_GGA, so a jump in one second.
+  const FAR_GGA = withChecksum('GPGGA,123520,4907.038,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,')
+  // About 3.7 m from FIX_GGA, a normal move.
+  const NEAR_GGA = withChecksum('GPGGA,123521,4807.040,N,01131.000,E,1,08,0.9,545.4,M,46.9,M,,')
+  const RMC_VOID = withChecksum('GPRMC,123521,V,,,,,0.0,0.0,090626,,,N')
+  const RMC_VALID = withChecksum('GPRMC,123521,A,4807.040,N,01131.000,E,022.4,084.4,090626,003.1,W')
+
+  it('holds back a sudden jump and keeps the last accepted position', () => {
+    const valid = reduceLine(INITIAL_GPS_STATE, FIX_GGA, 5000)
+    const jumped = reduceLine(valid, FAR_GGA, 6000)
+    expect(jumped.lastValid).toBe(valid.lastValid)
+    expect(jumped.fix.latitude).toBe(valid.fix.latitude)
+    expect(jumped.trail).toBe(valid.trail)
+    expect(jumped.validGga).toBe(FIX_GGA)
+    expect(jumped.seq).toBe(valid.seq)
+    expect(jumped.heldJumps).toBe(1)
+  })
+
+  it('accepts the new place once the jump repeats JUMP_CONFIRM_COUNT times in a row', () => {
+    let state = reduceLine(INITIAL_GPS_STATE, FIX_GGA, 5000)
+    for (let i = 1; i <= 3; i += 1) state = reduceLine(state, FAR_GGA, 5000 + i * 1000)
+    expect(state.fix.latitude).toBeCloseTo(48.1173, 4)
+    expect(state.heldJumps).toBe(3)
+    state = reduceLine(state, FAR_GGA, 9000)
+    expect(state.lastValid.latitude).toBeCloseTo(49.1173, 4)
+    expect(state.fix.latitude).toBeCloseTo(49.1173, 4)
+    expect(state.heldJumps).toBe(0)
+  })
+
+  it('resets the held count when a normal reading arrives', () => {
+    const valid = reduceLine(INITIAL_GPS_STATE, FIX_GGA, 5000)
+    const held = reduceLine(valid, FAR_GGA, 6000)
+    const normal = reduceLine(held, NEAR_GGA, 7000)
+    expect(normal.heldJumps).toBe(0)
+    expect(normal.lastValid.latitude).toBeCloseTo(48 + 7.04 / 60, 6)
+  })
+
+  it('does not use a position while the latest RMC says void', () => {
+    const valid = reduceLine(INITIAL_GPS_STATE, FIX_GGA, 5000)
+    const voided = reduceLine(valid, RMC_VOID, 5500)
+    expect(voided.fix.rmcValid).toBe(false)
+    const near = reduceLine(voided, NEAR_GGA, 6000)
+    expect(near.lastValid).toBe(valid.lastValid)
+    expect(near.fix.latitude).toBe(valid.fix.latitude)
+    const recovered = reduceLine(near, RMC_VALID, 6500)
+    expect(recovered.fix.rmcValid).toBe(true)
+    const again = reduceLine(recovered, NEAR_GGA, 7000)
+    expect(again.lastValid.latitude).toBeCloseTo(48 + 7.04 / 60, 6)
+  })
+
+  it('rejects an out-of-range position without moving the map', () => {
+    const valid = reduceLine(INITIAL_GPS_STATE, FIX_GGA, 5000)
+    const bad = reduceLine(valid, withChecksum('GPGGA,123522,9906.000,N,20039.000,E,1,08,0.9,545.4,M,46.9,M,,'), 6000)
+    expect(bad.lastValid).toBe(valid.lastValid)
+    expect(bad.fix.latitude).toBe(valid.fix.latitude)
+    expect(bad.fix.longitude).toBe(valid.fix.longitude)
+  })
+})

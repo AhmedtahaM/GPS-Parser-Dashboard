@@ -4,11 +4,14 @@ import {
   BRIDGE_DOWN_TEXT,
   BUSY_TEXT,
   buildPacket,
+  CONNECTION_LOST_TEXT,
   DEFAULT_BRIDGE_URL,
   FORMAT_OPTIONS,
   INTERVAL_OPTIONS,
   LOG_LIMIT,
   PROTOCOL_OPTIONS,
+  retryDelayMs,
+  shouldRetry,
   STATUS_BRIDGE_DOWN,
   STATUS_NOT_FORWARDING,
   STATUS_UNREACHABLE,
@@ -46,6 +49,7 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
   const [shownTarget, setShownTarget] = useState('')
   const [rows, setRows] = useState([])
   const [errors, setErrors] = useState({})
+  const [reconnecting, setReconnecting] = useState(false)
 
   const socketRef = useRef(null)
   const pendingRef = useRef(null)
@@ -54,6 +58,11 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
   const queueRef = useRef([])
   const lastSeqRef = useRef(-1)
   const rowIdRef = useRef(0)
+  // { args, live } while forwarding is wanted: args are the start message fields, live is set once connected.
+  const sessionRef = useRef(null)
+  const retryTimerRef = useRef(null)
+  const attemptRef = useRef(0)
+  const openingRef = useRef(false)
 
   const stopLocal = () => {
     forwardingRef.current = false
@@ -61,9 +70,49 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
     setForwarding(false)
   }
 
+  const clearRetry = () => {
+    window.clearTimeout(retryTimerRef.current)
+    retryTimerRef.current = null
+  }
+
+  // Ends the session: no retry is kept and forwarding shows as off.
+  const giveUp = () => {
+    sessionRef.current = null
+    clearRetry()
+    attemptRef.current = 0
+    pendingRef.current = null
+    setPending(null)
+    setReconnecting(false)
+    stopLocal()
+  }
+
+  // Keeps forwarding on, shows reconnecting, and tries again after a growing wait.
+  const scheduleRetry = () => {
+    clearRetry()
+    pendingRef.current = null
+    setPending(null)
+    queueRef.current = []
+    forwardingRef.current = false
+    attemptRef.current += 1
+    const wait = retryDelayMs(attemptRef.current)
+    setReconnecting(true)
+    setStatus(`Reconnecting in ${wait / 1000} s...`)
+    retryTimerRef.current = window.setTimeout(() => {
+      retryTimerRef.current = null
+      sendStart()
+    }, wait)
+  }
+
+  // Returns true when a live session that dropped gets a retry. Otherwise the caller gives up.
+  const retryOrGiveUp = () => {
+    if (!shouldRetry(sessionRef.current)) return false
+    scheduleRetry()
+    return true
+  }
+
   // kind is 'busy' when another dashboard page holds the bridge, otherwise the bridge is not running.
   const onBridgeDown = (kind = 'down') => {
-    stopLocal()
+    giveUp()
     if (kind === 'busy') {
       setStatus(STATUS_NOT_FORWARDING)
       setDetail({ type: 'error', text: BUSY_TEXT })
@@ -83,7 +132,7 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
 
   const onStatus = (msg) => {
     if (msg.state === 'stopped') {
-      stopLocal()
+      giveUp()
       setStatus(STATUS_NOT_FORWARDING)
       return
     }
@@ -97,6 +146,9 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
     }
     if (msg.state === 'connected') {
       if (kind !== 'start') return
+      if (sessionRef.current) sessionRef.current.live = true
+      attemptRef.current = 0
+      setReconnecting(false)
       forwardingRef.current = true
       setForwarding(true)
       setStatus(`Forwarding to ${targetRef.current}`)
@@ -104,7 +156,12 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
       setDetail(null)
       return
     }
-    stopLocal()
+    // A drop on the server side while the bridge is still up: retry the same start.
+    if (retryOrGiveUp()) {
+      setDetail({ type: 'warning', text: CONNECTION_LOST_TEXT })
+      return
+    }
+    giveUp()
     setStatus(statusForBridgeState(msg.state))
     setDetail({ type: 'error', text: msg.error || SERVER_HINT[statusForBridgeState(msg.state)] })
   }
@@ -121,6 +178,10 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
   }
 
   const onBridgeLost = (kind = 'down') => {
+    if (retryOrGiveUp()) {
+      setDetail({ type: 'warning', text: kind === 'busy' ? BUSY_TEXT : CONNECTION_LOST_TEXT })
+      return
+    }
     pendingRef.current = null
     setPending(null)
     onBridgeDown(kind)
@@ -148,11 +209,14 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
       }
       ws.onmessage = (event) => onBridgeMessage(event.data)
       ws.onclose = (event) => {
-        if (socketRef.current === ws) socketRef.current = null
+        const isCurrent = socketRef.current === ws
+        if (isCurrent) socketRef.current = null
         if (!opened) {
           reject(new Error('closed'))
           return
         }
+        // An old socket closing after a newer one took over is not a new drop.
+        if (!isCurrent) return
         // Code 1013 means the bridge already has another dashboard page open.
         onBridgeLost(event.code === 1013 ? 'busy' : 'down')
       }
@@ -175,25 +239,39 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
     const target = checkInputs()
     if (!target) return
     setDetail(null)
+    sessionRef.current = { args: { host: target.host, port: target.port, protocol, format }, live: false }
+    attemptRef.current = 0
+    await sendStart()
+  }
+
+  // Opens the bridge link if needed, then sends the start message saved in the session.
+  const sendStart = async () => {
+    const session = sessionRef.current
+    if (!session || openingRef.current) return
+    const { args } = session
+    openingRef.current = true
     try {
       const ws = await openBridge()
-      targetRef.current = `${target.host}:${target.port}`
+      if (sessionRef.current !== session) return // stopped while opening
+      targetRef.current = `${args.host}:${args.port}`
       pendingRef.current = 'start'
       setPending('start')
       lastSeqRef.current = -1
-      ws.send(JSON.stringify({ type: 'start', host: target.host, port: target.port, protocol, format }))
-      setStatus(`Connecting to ${targetRef.current}...`)
+      ws.send(JSON.stringify({ type: 'start', host: args.host, port: args.port, protocol: args.protocol, format: args.format }))
+      setStatus(`${attemptRef.current > 0 ? 'Reconnecting' : 'Connecting'} to ${targetRef.current}...`)
     } catch {
-      onBridgeDown()
+      if (sessionRef.current !== session) return
+      if (retryOrGiveUp()) setDetail({ type: 'warning', text: CONNECTION_LOST_TEXT })
+      else onBridgeDown()
+    } finally {
+      openingRef.current = false
     }
   }
 
   const onStop = () => {
     const ws = socketRef.current
     if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'stop' }))
-    pendingRef.current = null
-    setPending(null)
-    stopLocal()
+    giveUp()
     setStatus(STATUS_NOT_FORWARDING)
     setDetail(null)
   }
@@ -218,6 +296,7 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
   useEffect(() => {
     if (!forwarding) return undefined
     const timer = window.setInterval(() => {
+      if (!forwardingRef.current) return // still reconnecting: wait for the start to be confirmed
       const latest = latestRef.current
       if (!latest || latest.seq === lastSeqRef.current) return
       const ws = socketRef.current
@@ -240,18 +319,35 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
   // Leaving the page closes the bridge link, which stops forwarding.
   useEffect(
     () => () => {
+      sessionRef.current = null
+      clearRetry()
       const ws = socketRef.current
       if (ws) ws.close()
     },
     [],
   )
 
+  // After the computer wakes, the page is visible again: reconnect now instead of waiting for the next retry.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible' || !shouldRetry(sessionRef.current)) return
+      const ws = socketRef.current
+      if (ws && ws.readyState === WebSocket.OPEN && forwardingRef.current) return
+      clearRetry()
+      sendStart()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  })
+
   const busy = forwarding || pending !== null
-  const statusTone = forwarding
-    ? 'text-emerald-700'
-    : status === STATUS_NOT_FORWARDING
-      ? 'text-slate-600'
-      : 'text-rose-700'
+  const statusTone = reconnecting
+    ? 'text-amber-700'
+    : forwarding
+      ? 'text-emerald-700'
+      : status === STATUS_NOT_FORWARDING
+        ? 'text-slate-600'
+        : 'text-rose-700'
 
   return (
     <Card

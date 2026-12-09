@@ -4,9 +4,21 @@ An internal dashboard for learning and monitoring GPS (NMEA) data. It has three 
 
 - **Overview** - the latest valid position from the connected receiver on a map (OpenStreetMap), with a trail since Connect, plus fix, satellites and last update time. Nothing is shown until a port sends data.
 - **Parser Playground** - paste one NMEA GGA sentence and see latitude, longitude, time, fix quality, satellites, HDOP and altitude. The checksum is checked. A test line can be loaded to try it.
-- **COM Port Settings** - scan the serial ports this browser may use, connect, read live NMEA lines, and optionally forward positions to a server through the local bridge.
+- **COM Port Settings** - scan the serial ports this browser may use, connect, read live NMEA lines, show the position on a map in the Parsed Location card, and optionally forward positions to a server through the local bridge.
 
-Only valid sentences move the position: a GGA with fix quality 0 or empty coordinates, and an RMC with status V, are counted as lines but never change the map or the server data.
+## Position filter
+
+Bad GPS readings are ignored, so they never change the map or the server data. A reading is used only when:
+
+- the fix quality is 1 or more, with at least 4 satellites and an HDOP of 5 or less;
+- the coordinates are present and within range;
+- the latest RMC sentence does not say the receiver has no fix (status V).
+
+A sudden jump that would need more than 200 km/h is held back. If the receiver keeps reporting the new place, it is accepted after three held readings. Ignored readings are still counted as lines.
+
+## Automatic reconnect
+
+When forwarding to the server is on and the link drops, for example after the computer sleeps, the dashboard reconnects by itself. It waits 2 seconds, then 4, 8 and so on, up to 30 seconds between tries. When the dashboard page is shown again after the computer wakes, it reconnects straight away. Press **Stop Forwarding** to cancel.
 
 ## Install
 
@@ -35,6 +47,13 @@ To build a production copy in `dist/`:
 ```
 npm run build
 ```
+
+## Run the bridge on Windows
+
+Open PowerShell in the `bridge` folder, then run these two steps:
+
+1. `npm.cmd install`
+2. `node bridge.js`
 
 ## Connect a real device
 
@@ -70,7 +89,7 @@ Use **Chrome** or **Edge** on a desktop computer. Open the page from `localhost`
 - `src/lib/gpsState.js` - running GPS state: counts lines, keeps the last valid position and the trail.
 - `src/lib/gpsView.js` - plain values for the Overview cards.
 - `src/lib/gpsState.test.js` - unit tests for the state and the Overview values.
-- `src/lib/serverExit.js` - packet building and checks for Server Exit.
+- `src/lib/serverExit.js` - packet building, checks and retry timing for Server Exit.
 - `src/lib/lineSplitter.js` - splits the serial text stream into lines.
 - `src/lib/portLabel.js` - port labels from USB IDs.
 - `src/state/GpsFeedContext.jsx` - owns the serial connection, so every page reads the same live data.

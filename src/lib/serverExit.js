@@ -2,6 +2,8 @@
 
 export const DEFAULT_BRIDGE_URL = 'ws://127.0.0.1:8787'
 export const LOG_LIMIT = 100
+export const RETRY_FIRST_MS = 2000
+export const RETRY_MAX_MS = 30000
 export const PROTOCOL_OPTIONS = [
   { value: 'TCP', label: 'TCP' },
   { value: 'UDP', label: 'UDP' },
@@ -22,6 +24,7 @@ export const STATUS_REFUSED = 'Connection Refused'
 export const STATUS_BRIDGE_DOWN = 'Bridge Not Running'
 export const BRIDGE_DOWN_TEXT = 'Bridge not running. Start the bridge on this computer first, then press Test connection.'
 export const BUSY_TEXT = 'Another dashboard page is already connected to the bridge. Close it, then try again.'
+export const CONNECTION_LOST_TEXT = 'Connection lost. The dashboard will reconnect by itself. Press Stop Forwarding to cancel.'
 
 // Plain result text for the Test connection button. The bridge reports timeouts as unreachable.
 const TEST_RESULT_TEXT = {
@@ -60,6 +63,18 @@ export function validateBridgeUrl(value) {
     // not a URL
   }
   return { ok: false, error: 'Bridge address must start with ws:// or wss://.' }
+}
+
+// Wait before retry number attempt (1 for the first): 2 s, 4 s, 8 s and so on, never more than 30 s.
+export function retryDelayMs(attempt) {
+  const n = Number.isInteger(attempt) && attempt > 1 ? attempt : 1
+  return Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (n - 1))
+}
+
+// Retry only when forwarding was turned on and had connected before the link dropped.
+// A session that never connected, or was stopped (null), gets no retry.
+export function shouldRetry(session) {
+  return Boolean(session && session.live === true)
 }
 
 // Maps a socket error code (and message) to the status line text.
