@@ -1,0 +1,17 @@
+{
+  "name": "tmt-fleet-gps-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local bridge: dashboard WebSocket to TCP or UDP server",
+  "type": "module",
+  "main": "bridge.js",
+  "scripts": {
+    "start": "node bridge.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}
