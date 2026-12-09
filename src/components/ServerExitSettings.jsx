@@ -1,0 +1,386 @@
+import { useEffect, useRef, useState } from 'react'
+import { Button, Card, Notice, SelectField, TextField } from './ui.jsx'
+import {
+  BRIDGE_DOWN_TEXT,
+  BUSY_TEXT,
+  buildPacket,
+  DEFAULT_BRIDGE_URL,
+  FORMAT_OPTIONS,
+  INTERVAL_OPTIONS,
+  LOG_LIMIT,
+  PROTOCOL_OPTIONS,
+  STATUS_BRIDGE_DOWN,
+  STATUS_NOT_FORWARDING,
+  STATUS_UNREACHABLE,
+  statusForBridgeState,
+  testResultText,
+  validateBridgeUrl,
+  validateHost,
+  validatePort,
+} from '../lib/serverExit.js'
+
+const NO_PORT_TEXT = 'No GPS data - Please scan and select a port'
+const FORMAT_LABEL = { json: 'JSON', nmea: 'NMEA' }
+const SERVER_HINT = {
+  'Connection Refused': 'The server refused the connection. Check the IP address and port.',
+  [STATUS_UNREACHABLE]: 'The server could not be reached. Check the IP address, the port and the network.',
+}
+
+function timestamp() {
+  return new Date().toLocaleTimeString('en-GB', { hour12: false })
+}
+
+// latestRef holds { fix, validGga, seq } from the shared GPS feed. seq grows only on valid positions.
+export default function ServerExitSettings({ selectedPort, connected, latestRef, className = '' }) {
+  const [bridgeUrl, setBridgeUrl] = useState(DEFAULT_BRIDGE_URL)
+  const [host, setHost] = useState('')
+  const [port, setPort] = useState('')
+  const [protocol, setProtocol] = useState('TCP')
+  const [format, setFormat] = useState('json')
+  const [intervalSec, setIntervalSec] = useState('1')
+  const [forwarding, setForwarding] = useState(false)
+  const [pending, setPending] = useState(null)
+  const [status, setStatus] = useState(STATUS_NOT_FORWARDING)
+  const [detail, setDetail] = useState(null)
+  const [testNote, setTestNote] = useState(null)
+  const [shownTarget, setShownTarget] = useState('')
+  const [rows, setRows] = useState([])
+  const [errors, setErrors] = useState({})
+
+  const socketRef = useRef(null)
+  const pendingRef = useRef(null)
+  const forwardingRef = useRef(false)
+  const targetRef = useRef('')
+  const queueRef = useRef([])
+  const lastSeqRef = useRef(-1)
+  const rowIdRef = useRef(0)
+
+  const stopLocal = () => {
+    forwardingRef.current = false
+    queueRef.current = []
+    setForwarding(false)
+  }
+
+  // kind is 'busy' when another dashboard page holds the bridge, otherwise the bridge is not running.
+  const onBridgeDown = (kind = 'down') => {
+    stopLocal()
+    if (kind === 'busy') {
+      setStatus(STATUS_NOT_FORWARDING)
+      setDetail({ type: 'error', text: BUSY_TEXT })
+      return
+    }
+    setStatus(STATUS_BRIDGE_DOWN)
+    setDetail({ type: 'error', text: BRIDGE_DOWN_TEXT })
+  }
+
+  const onAck = (msg) => {
+    const sent = queueRef.current.shift()
+    if (!sent) return
+    rowIdRef.current += 1
+    const row = { id: rowIdRef.current, ...sent, ok: msg.ok === true }
+    setRows((prev) => [row, ...prev].slice(0, LOG_LIMIT))
+  }
+
+  const onStatus = (msg) => {
+    if (msg.state === 'stopped') {
+      stopLocal()
+      setStatus(STATUS_NOT_FORWARDING)
+      return
+    }
+    const kind = pendingRef.current
+    pendingRef.current = null
+    setPending(null)
+    if (kind === 'test') {
+      setTestNote({ type: msg.state === 'connected' ? 'info' : 'error', text: testResultText(msg.state) })
+      if (msg.state !== 'connected') setStatus(statusForBridgeState(msg.state))
+      return
+    }
+    if (msg.state === 'connected') {
+      if (kind !== 'start') return
+      forwardingRef.current = true
+      setForwarding(true)
+      setStatus(`Forwarding to ${targetRef.current}`)
+      setShownTarget(targetRef.current)
+      setDetail(null)
+      return
+    }
+    stopLocal()
+    setStatus(statusForBridgeState(msg.state))
+    setDetail({ type: 'error', text: msg.error || SERVER_HINT[statusForBridgeState(msg.state)] })
+  }
+
+  const onBridgeMessage = (raw) => {
+    let msg
+    try {
+      msg = JSON.parse(raw)
+    } catch {
+      return
+    }
+    if (msg?.type === 'ack') onAck(msg)
+    if (msg?.type === 'status') onStatus(msg)
+  }
+
+  const onBridgeLost = (kind = 'down') => {
+    pendingRef.current = null
+    setPending(null)
+    onBridgeDown(kind)
+  }
+
+  // Reuses the open bridge socket, or opens one.
+  const openBridge = () =>
+    new Promise((resolve, reject) => {
+      const current = socketRef.current
+      if (current && current.readyState === WebSocket.OPEN) {
+        resolve(current)
+        return
+      }
+      const check = validateBridgeUrl(bridgeUrl)
+      if (!check.ok) {
+        reject(new Error('bad address'))
+        return
+      }
+      const ws = new WebSocket(check.value)
+      let opened = false
+      ws.onopen = () => {
+        opened = true
+        socketRef.current = ws
+        resolve(ws)
+      }
+      ws.onmessage = (event) => onBridgeMessage(event.data)
+      ws.onclose = (event) => {
+        if (socketRef.current === ws) socketRef.current = null
+        if (!opened) {
+          reject(new Error('closed'))
+          return
+        }
+        // Code 1013 means the bridge already has another dashboard page open.
+        onBridgeLost(event.code === 1013 ? 'busy' : 'down')
+      }
+    })
+
+  const checkInputs = () => {
+    const h = validateHost(host)
+    const p = validatePort(port)
+    const b = validateBridgeUrl(bridgeUrl)
+    setErrors({ host: h.ok ? null : h.error, port: p.ok ? null : p.error, bridge: b.ok ? null : b.error })
+    return h.ok && p.ok && b.ok ? { host: h.value, port: p.value } : null
+  }
+
+  const onStart = async () => {
+    setTestNote(null)
+    if (!selectedPort) {
+      setDetail({ type: 'error', text: NO_PORT_TEXT })
+      return
+    }
+    const target = checkInputs()
+    if (!target) return
+    setDetail(null)
+    try {
+      const ws = await openBridge()
+      targetRef.current = `${target.host}:${target.port}`
+      pendingRef.current = 'start'
+      setPending('start')
+      lastSeqRef.current = -1
+      ws.send(JSON.stringify({ type: 'start', host: target.host, port: target.port, protocol, format }))
+      setStatus(`Connecting to ${targetRef.current}...`)
+    } catch {
+      onBridgeDown()
+    }
+  }
+
+  const onStop = () => {
+    const ws = socketRef.current
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'stop' }))
+    pendingRef.current = null
+    setPending(null)
+    stopLocal()
+    setStatus(STATUS_NOT_FORWARDING)
+    setDetail(null)
+  }
+
+  const onTest = async () => {
+    const target = checkInputs()
+    if (!target) return
+    setDetail(null)
+    setTestNote({ type: 'info', text: 'Testing the connection...' })
+    try {
+      const ws = await openBridge()
+      pendingRef.current = 'test'
+      setPending('test')
+      ws.send(JSON.stringify({ type: 'test', host: target.host, port: target.port, protocol }))
+    } catch {
+      setTestNote(null)
+      onBridgeDown()
+    }
+  }
+
+  // Sends at most one packet per interval, built from the newest fix.
+  useEffect(() => {
+    if (!forwarding) return undefined
+    const timer = window.setInterval(() => {
+      const latest = latestRef.current
+      if (!latest || latest.seq === lastSeqRef.current) return
+      const ws = socketRef.current
+      const { fix } = latest
+      if (!latest.validGga || fix.latitude === null || fix.longitude === null) return
+      const payload = buildPacket(format, fix, latest.validGga)
+      if (!payload || !ws || ws.readyState !== WebSocket.OPEN) return
+      lastSeqRef.current = latest.seq
+      queueRef.current.push({
+        time: timestamp(),
+        lat: fix.latitude.toFixed(6),
+        lng: fix.longitude.toFixed(6),
+        format: FORMAT_LABEL[format],
+      })
+      ws.send(JSON.stringify({ type: 'data', payload }))
+    }, Number(intervalSec) * 1000)
+    return () => window.clearInterval(timer)
+  }, [forwarding, intervalSec, format, latestRef])
+
+  // Leaving the page closes the bridge link, which stops forwarding.
+  useEffect(
+    () => () => {
+      const ws = socketRef.current
+      if (ws) ws.close()
+    },
+    [],
+  )
+
+  const busy = forwarding || pending !== null
+  const statusTone = forwarding
+    ? 'text-emerald-700'
+    : status === STATUS_NOT_FORWARDING
+      ? 'text-slate-600'
+      : 'text-rose-700'
+
+  return (
+    <Card
+      title="Server Exit"
+      subtitle="Sends the GPS data to your server through the bridge running on this computer."
+      className={className}
+    >
+      <div className="space-y-5">
+        <div className="grid gap-4 md:grid-cols-2">
+          <TextField
+            id="server-ip"
+            label="Server IP"
+            placeholder="Enter Server IP"
+            value={host}
+            onChange={(e) => setHost(e.target.value)}
+            disabled={busy}
+            error={errors.host}
+          />
+          <TextField
+            id="server-port"
+            label="Server Port"
+            placeholder="Enter Server Port"
+            value={port}
+            onChange={(e) => setPort(e.target.value)}
+            disabled={busy}
+            error={errors.port}
+            inputMode="numeric"
+          />
+        </div>
+
+        <div className="grid gap-4 md:grid-cols-3">
+          <SelectField
+            id="server-protocol"
+            label="Protocol"
+            value={protocol}
+            onChange={(e) => setProtocol(e.target.value)}
+            options={PROTOCOL_OPTIONS}
+            disabled={busy}
+          />
+          <SelectField
+            id="server-format"
+            label="Send Format"
+            value={format}
+            onChange={(e) => setFormat(e.target.value)}
+            options={FORMAT_OPTIONS}
+            disabled={busy}
+          />
+          <SelectField
+            id="server-interval"
+            label="Send Interval"
+            value={intervalSec}
+            onChange={(e) => setIntervalSec(e.target.value)}
+            options={INTERVAL_OPTIONS}
+            disabled={busy}
+          />
+        </div>
+
+        <TextField
+          id="bridge-address"
+          label="Bridge address"
+          value={bridgeUrl}
+          onChange={(e) => setBridgeUrl(e.target.value)}
+          disabled={busy}
+          error={errors.bridge}
+        />
+
+        <div className="flex flex-wrap gap-2">
+          <Button variant="primary" onClick={onStart} disabled={busy}>
+            Start Forwarding to Server
+          </Button>
+          <Button onClick={onStop} disabled={!forwarding}>
+            Stop Forwarding
+          </Button>
+          <Button onClick={onTest} disabled={busy}>
+            Test connection
+          </Button>
+        </div>
+
+        <div className="rounded-md bg-slate-50 px-4 py-3">
+          <p role="status" className={`text-sm font-semibold ${statusTone}`}>
+            {status}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Forwarding stops if you leave this page.</p>
+        </div>
+
+        {detail && <Notice type={detail.type}>{detail.text}</Notice>}
+        {testNote && <Notice type={testNote.type}>{testNote.text}</Notice>}
+        {forwarding && !connected && (
+          <Notice type="warning">Connect the COM port on this page to send GPS data.</Notice>
+        )}
+
+        <div>
+          <h4 className="mb-2 text-sm font-semibold text-slate-900">Live Log</h4>
+          <div className="max-h-72 overflow-auto rounded-md border-2 border-slate-200 transition duration-200 hover:border-sky-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 motion-reduce:transition-none">
+            <table className="min-w-full text-left text-sm">
+              <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
+                <tr>
+                  <th className="px-3 py-2 font-medium">Timestamp</th>
+                  <th className="px-3 py-2 font-medium">Lat</th>
+                  <th className="px-3 py-2 font-medium">Lng</th>
+                  <th className="px-3 py-2 font-medium">{shownTarget ? `Sent to ${shownTarget}` : 'Sent to'}</th>
+                  <th className="px-3 py-2 font-medium">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-3 text-slate-500">
+                      No packets sent yet.
+                    </td>
+                  </tr>
+                ) : (
+                  rows.map((row) => (
+                    <tr key={row.id} className="border-t border-slate-100">
+                      <td className="px-3 py-2 font-mono text-xs">{row.time}</td>
+                      <td className="px-3 py-2 font-mono text-xs">{row.lat}</td>
+                      <td className="px-3 py-2 font-mono text-xs">{row.lng}</td>
+                      <td className="px-3 py-2 text-xs">{row.format}</td>
+                      <td className={`px-3 py-2 text-xs font-medium ${row.ok ? 'text-emerald-700' : 'text-rose-700'}`}>
+                        {row.ok ? 'Success' : 'Failed'}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </Card>
+  )
+}
