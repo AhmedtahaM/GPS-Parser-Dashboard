@@ -1,0 +1,213 @@
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { INITIAL_GPS_STATE, reduceLine } from '../lib/gpsState.js'
+import { LineSplitter } from '../lib/lineSplitter.js'
+import { portLabel } from '../lib/portLabel.js'
+
+export const MAX_LINES = 200
+// Web Serial is only present in Chromium-based browsers on secure origins.
+export const SERIAL_SUPPORTED = typeof navigator !== 'undefined' && 'serial' in navigator
+
+const GpsFeedContext = createContext(null)
+
+// Owns the serial connection and the GPS state, so every page reads the same live data.
+export function GpsFeedProvider({ children }) {
+  const [ports, setPorts] = useState([])
+  const [selectedPort, setSelectedPort] = useState(null)
+  const [scanning, setScanning] = useState(SERIAL_SUPPORTED)
+  // link: none | connected | disconnected
+  const [link, setLink] = useState('none')
+  const [connectedLabel, setConnectedLabel] = useState('')
+  const [settings, setSettings] = useState({ baudRate: 9600, dataBits: 8, parity: 'none', stopBits: 1 })
+  const [lines, setLines] = useState([])
+  const [gps, setGps] = useState(INITIAL_GPS_STATE)
+  const [notice, setNotice] = useState(null)
+
+  const portRef = useRef(null)
+  const readerRef = useRef(null)
+  const pipeRef = useRef(null)
+  // Newest GPS state. The Server Exit section reads it between renders.
+  const latestRef = useRef(INITIAL_GPS_STATE)
+
+  // Lists ports this browser already has permission for.
+  const scanPorts = useCallback(async () => {
+    if (!SERIAL_SUPPORTED) return []
+    setScanning(true)
+    try {
+      const granted = await navigator.serial.getPorts()
+      setPorts(granted)
+      setSelectedPort((prev) => (prev && granted.includes(prev) ? prev : null))
+      return granted
+    } catch {
+      setNotice({ type: 'error', text: 'Could not list the ports. Reload the page and try again.' })
+      return []
+    } finally {
+      setScanning(false)
+    }
+  }, [])
+
+  const handleLine = useCallback((line) => {
+    setLines((prev) => {
+      const next = [...prev, line]
+      return next.length > MAX_LINES ? next.slice(-MAX_LINES) : next
+    })
+    const next = reduceLine(latestRef.current, line, Date.now())
+    latestRef.current = next
+    setGps(next)
+  }, [])
+
+  // Closes the reader and the port, in the order the Web Serial examples use.
+  const teardown = useCallback(async (port) => {
+    try {
+      await readerRef.current?.cancel()
+    } catch {
+      // reader already released
+    }
+    try {
+      await pipeRef.current
+    } catch {
+      // pipe already ended
+    }
+    try {
+      await port.close()
+    } catch {
+      // port already closed
+    }
+    readerRef.current = null
+    pipeRef.current = null
+  }, [])
+
+  // Used when the cable is pulled or the device fails.
+  const lostPort = useCallback(
+    async (port) => {
+      portRef.current = null
+      setLink('disconnected')
+      setNotice({ type: 'error', text: 'The connection was lost. Check the cable and connect again.' })
+      await teardown(port)
+    },
+    [teardown],
+  )
+
+  const readLoop = async (port) => {
+    const decoder = new TextDecoderStream()
+    pipeRef.current = port.readable.pipeTo(decoder.writable).catch(() => {})
+    const reader = decoder.readable.pipeThrough(new TransformStream(new LineSplitter())).getReader()
+    readerRef.current = reader
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        handleLine(value)
+      }
+    } catch {
+      if (portRef.current === port) await lostPort(port)
+    } finally {
+      reader.releaseLock()
+    }
+  }
+
+  const connect = async () => {
+    if (!selectedPort || portRef.current) return
+    setNotice(null)
+    try {
+      await selectedPort.open({
+        baudRate: settings.baudRate,
+        dataBits: settings.dataBits,
+        parity: settings.parity,
+        stopBits: settings.stopBits,
+      })
+    } catch {
+      setNotice({
+        type: 'error',
+        text: 'Could not open this port. Close other programs that may use it, then try again.',
+      })
+      return
+    }
+    portRef.current = selectedPort
+    setConnectedLabel(portLabel(selectedPort, ports.indexOf(selectedPort)))
+    setLines([])
+    latestRef.current = INITIAL_GPS_STATE
+    setGps(INITIAL_GPS_STATE)
+    setLink('connected')
+    readLoop(selectedPort)
+  }
+
+  const disconnect = useCallback(async () => {
+    const port = portRef.current
+    if (!port) return
+    portRef.current = null
+    setLink('disconnected')
+    await teardown(port)
+  }, [teardown])
+
+  // Asks the browser's own picker for a port, then rescans.
+  const addPort = async () => {
+    setNotice(null)
+    try {
+      const granted = await navigator.serial.requestPort()
+      const list = await scanPorts()
+      const found = list.find((port) => port === granted)
+      if (found) setSelectedPort(found)
+    } catch (err) {
+      if (err?.name !== 'NotFoundError') {
+        setNotice({ type: 'error', text: 'Could not add a port. Try again.' })
+      }
+    }
+  }
+
+  useEffect(() => {
+    scanPorts()
+    if (!SERIAL_SUPPORTED) return undefined
+    const onConnectionChange = () => scanPorts()
+    const onDisconnect = (event) => {
+      if (portRef.current && event.target === portRef.current) lostPort(portRef.current)
+      scanPorts()
+    }
+    navigator.serial.addEventListener('connect', onConnectionChange)
+    navigator.serial.addEventListener('disconnect', onDisconnect)
+    return () => {
+      navigator.serial.removeEventListener('connect', onConnectionChange)
+      navigator.serial.removeEventListener('disconnect', onDisconnect)
+    }
+  }, [scanPorts, lostPort])
+
+  useEffect(
+    () => () => {
+      if (portRef.current) disconnect()
+    },
+    [disconnect],
+  )
+
+  const value = useMemo(
+    () => ({
+      ports,
+      selectedPort,
+      setSelectedPort,
+      scanning,
+      link,
+      connected: link === 'connected',
+      connectedLabel,
+      settings,
+      setSettings,
+      lines,
+      gps,
+      latestRef,
+      notice,
+      setNotice,
+      scanPorts,
+      addPort,
+      connect,
+      disconnect,
+    }),
+    // connect and addPort are recreated each render but only read state that is listed here.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [ports, selectedPort, scanning, link, connectedLabel, settings, lines, gps, notice, scanPorts, disconnect],
+  )
+
+  return <GpsFeedContext.Provider value={value}>{children}</GpsFeedContext.Provider>
+}
+
+export function useGpsFeed() {
+  const value = useContext(GpsFeedContext)
+  if (!value) throw new Error('useGpsFeed must be used inside GpsFeedProvider')
+  return value
+}
