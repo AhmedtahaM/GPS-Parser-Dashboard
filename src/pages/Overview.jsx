@@ -17,6 +17,7 @@ export default function Overview() {
   const { gps, connected } = useGpsFeed()
   const summary = overviewSummary(gps, connected)
   const last = gps.lastValid
+  const shown = gps.shown
 
   return (
     <>
@@ -58,7 +59,7 @@ export default function Overview() {
               {!gps.hasFix && (
                 <Notice type="warning">No fix right now. The marker shows the last valid position.</Notice>
               )}
-              <FixMap latitude={last.latitude} longitude={last.longitude} trail={gps.trail} />
+              <FixMap latitude={shown.latitude} longitude={shown.longitude} trail={gps.trail} />
             </div>
           ) : (
             <Notice type="info">No fix yet. The map appears when the receiver reports a valid position.</Notice>
@@ -67,8 +68,8 @@ export default function Overview() {
 
         <Card title="Details" subtitle="From the latest sentences received.">
           <dl>
-            <Field label="Latitude" value={formatCoordinate(last?.latitude ?? null, 'N', 'S')} mono />
-            <Field label="Longitude" value={formatCoordinate(last?.longitude ?? null, 'E', 'W')} mono />
+            <Field label="Latitude" value={formatCoordinate(shown?.latitude ?? null, 'N', 'S')} mono />
+            <Field label="Longitude" value={formatCoordinate(shown?.longitude ?? null, 'E', 'W')} mono />
             <Field label="Device time (UTC)" value={last?.deviceTime ?? null} mono />
             <Field label="Last update" value={summary.lastUpdate} />
             <Field label="Fix" value={summary.fix} />

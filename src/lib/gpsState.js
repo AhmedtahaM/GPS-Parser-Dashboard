@@ -3,6 +3,10 @@ import { applySentence, EMPTY_FIX, hasValidPosition, isImpossibleJump, JUMP_CONF
 
 export const TRAIL_LIMIT = 300
 
+// How many recent valid fixes are averaged for the shown position. Averaging calms the small wander of a
+// stationary receiver. The cost is a short delay (about half the window, in seconds) when the device really moves.
+export const SMOOTHING_WINDOW = 5
+
 export const INITIAL_GPS_STATE = {
   fix: EMPTY_FIX,
   // Every line received since Connect, valid or not.
@@ -11,7 +15,11 @@ export const INITIAL_GPS_STATE = {
   hasFix: false,
   // Last valid position: { latitude, longitude, deviceTime, receivedAt, fixLabel, satellites, hdop, altitude }
   lastValid: null,
-  // Recent valid positions, oldest first: { lat, lng }
+  // Averaged position shown on the map: { latitude, longitude }, or null before the first valid fix.
+  shown: null,
+  // Recent accepted valid fixes, oldest first: { latitude, longitude }. Their average is the shown position.
+  recent: [],
+  // Recent shown positions, oldest first: { lat, lng }
   trail: [],
   // Last GGA line with a valid fix. The server gets this line in NMEA format.
   validGga: null,
@@ -24,6 +32,13 @@ export const INITIAL_GPS_STATE = {
 // Same sentence with the position removed. applySentence then keeps the last accepted position.
 function withoutPosition(parsed) {
   return { ...parsed, data: { ...parsed.data, latitude: null, longitude: null } }
+}
+
+// Average latitude and longitude of a non-empty list of { latitude, longitude } points.
+function averageOf(points) {
+  const latitude = points.reduce((sum, p) => sum + p.latitude, 0) / points.length
+  const longitude = points.reduce((sum, p) => sum + p.longitude, 0) / points.length
+  return { latitude, longitude }
 }
 
 // Returns the next state for one received line. receivedAt is a time in milliseconds.
@@ -55,13 +70,18 @@ export function reduceLine(state, line, receivedAt) {
 
   const fix = applySentence(state.fix, parsed)
   const { latitude, longitude, time } = position
+  // A confirmed jump is a real move, so the window starts again at the new place instead of averaging with the old one.
+  const nextRecent = [...(jump ? [] : state.recent), { latitude, longitude }].slice(-SMOOTHING_WINDOW)
+  const shown = averageOf(nextRecent)
   const lastPoint = state.trail[state.trail.length - 1]
-  const moved = !lastPoint || lastPoint.lat !== latitude || lastPoint.lng !== longitude
+  const moved = !lastPoint || lastPoint.lat !== shown.latitude || lastPoint.lng !== shown.longitude
   return {
     ...counted,
     fix,
     hasFix: true,
     heldJumps: 0,
+    recent: nextRecent,
+    shown,
     lastValid: {
       latitude,
       longitude,
@@ -72,7 +92,7 @@ export function reduceLine(state, line, receivedAt) {
       hdop: fix.hdop,
       altitude: fix.altitude,
     },
-    trail: moved ? [...state.trail, { lat: latitude, lng: longitude }].slice(-TRAIL_LIMIT) : state.trail,
+    trail: moved ? [...state.trail, { lat: shown.latitude, lng: shown.longitude }].slice(-TRAIL_LIMIT) : state.trail,
     validGga: line,
     seq: state.seq + 1,
   }

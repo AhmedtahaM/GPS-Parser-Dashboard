@@ -72,6 +72,7 @@ export default function ComPortSettings() {
   const show = (value, format = (v) => v) => (value === null || value === undefined ? null : format(value))
   const fix = gps.fix
   const last = gps.lastValid
+  const shown = gps.shown
   const hasData = gps.lines > 0
 
   return (
@@ -169,7 +170,7 @@ export default function ComPortSettings() {
         <Card title="Parsed Location" subtitle="Values from the connected port.">
           <div className="space-y-4">
             {last ? (
-              <FixMap latitude={last.latitude} longitude={last.longitude} trail={gps.trail} />
+              <FixMap latitude={shown.latitude} longitude={shown.longitude} trail={gps.trail} />
             ) : (
               <p className="text-sm text-slate-500">
                 {hasData ? 'No location yet. Waiting for a valid position from the receiver.' : 'No location yet. Connect a port to start.'}
@@ -177,8 +178,8 @@ export default function ComPortSettings() {
             )}
             {hasData && (
               <dl>
-                <Field label="Lat" value={formatCoordinate(last?.latitude ?? null, 'N', 'S')} mono />
-                <Field label="Lng" value={formatCoordinate(last?.longitude ?? null, 'E', 'W')} mono />
+                <Field label="Lat" value={formatCoordinate(shown?.latitude ?? null, 'N', 'S')} mono />
+                <Field label="Lng" value={formatCoordinate(shown?.longitude ?? null, 'E', 'W')} mono />
                 <Field label="Speed" value={show(fix.speedKmh, (v) => `${v.toFixed(1)} km/h`)} />
                 <Field label="Heading" value={show(fix.heading, (v) => `${v.toFixed(1)}°`)} />
                 <Field label="Satellites" value={fix.satellites} />

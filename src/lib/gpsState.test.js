@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { checksumOf, hasValidPosition, parseNmea } from './nmea.js'
-import { INITIAL_GPS_STATE, reduceLine, TRAIL_LIMIT } from './gpsState.js'
+import { checksumOf, distanceMeters, hasValidPosition, parseNmea } from './nmea.js'
+import { INITIAL_GPS_STATE, reduceLine, SMOOTHING_WINDOW, TRAIL_LIMIT } from './gpsState.js'
 import { overviewSummary } from './gpsView.js'
 
 // Builds a sentence with the correct checksum for a test body.
@@ -179,5 +179,135 @@ describe('reduceLine with jumps and RMC status', () => {
     expect(bad.lastValid).toBe(valid.lastValid)
     expect(bad.fix.latitude).toBe(valid.fix.latitude)
     expect(bad.fix.longitude).toBe(valid.fix.longitude)
+  })
+})
+
+// Smoothing tests. The true spot is 48 deg 07.038 min N, 11 deg 31.000 min E, the same as FIX_GGA.
+const TRUE_SPOT = { latitude: 48 + 7.038 / 60, longitude: 11 + 31 / 60 }
+const METRES_PER_DEG_LAT = 111320
+
+// Moves a { latitude, longitude } point by north and east metres.
+function offsetMetres(point, northM, eastM) {
+  return {
+    latitude: point.latitude + northM / METRES_PER_DEG_LAT,
+    longitude: point.longitude + eastM / (METRES_PER_DEG_LAT * Math.cos((point.latitude * Math.PI) / 180)),
+  }
+}
+
+// Builds a GGA sentence for a decimal position, with minutes to four decimals as a receiver sends them.
+function ggaAt(point) {
+  const coordinate = (value, degreeDigits) => {
+    const total = Math.round(Math.abs(value) * 600000)
+    const degrees = Math.floor(total / 600000)
+    const minutes = ((total - degrees * 600000) / 10000).toFixed(4)
+    return `${String(degrees).padStart(degreeDigits, '0')}${minutes.padStart(7, '0')}`
+  }
+  const lat = `${coordinate(point.latitude, 2)},${point.latitude >= 0 ? 'N' : 'S'}`
+  const lng = `${coordinate(point.longitude, 3)},${point.longitude >= 0 ? 'E' : 'W'}`
+  return withChecksum(`GPGGA,123519,${lat},${lng},1,08,0.9,545.4,M,46.9,M,,`)
+}
+
+// Small seeded random generator, so the noisy test gives the same readings on every run.
+function seededRandom(seed) {
+  let a = seed
+  return () => {
+    a = (a + 0x6d2b79f5) | 0
+    let t = Math.imul(a ^ (a >>> 15), 1 | a)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+describe('reduceLine position smoothing', () => {
+  it('shows the only fix when the window is not yet full', () => {
+    const state = reduceLine(INITIAL_GPS_STATE, ggaAt(TRUE_SPOT), 1000)
+    expect(state.recent).toHaveLength(1)
+    expect(state.shown.latitude).toBeCloseTo(TRUE_SPOT.latitude, 6)
+    expect(state.shown.longitude).toBeCloseTo(TRUE_SPOT.longitude, 6)
+  })
+
+  it('averages the fixes in the window, and no more than SMOOTHING_WINDOW of them', () => {
+    let state = INITIAL_GPS_STATE
+    const offsets = [0, 10, 20, 30, 40, 50, 60]
+    for (let i = 0; i < offsets.length; i += 1) {
+      state = reduceLine(state, ggaAt(offsetMetres(TRUE_SPOT, offsets[i], 0)), 1000 + i * 1000)
+    }
+    expect(state.recent).toHaveLength(SMOOTHING_WINDOW)
+    // The last five fixes are 20 to 60 m north, so the shown spot is 40 m north.
+    expect(distanceMeters(state.shown, offsetMetres(TRUE_SPOT, 40, 0))).toBeLessThan(0.5)
+    // lastValid keeps the raw reading, rounded to the receiver's four decimal minutes (about 0.2 m).
+    expect(state.lastValid.latitude).toBeCloseTo(offsetMetres(TRUE_SPOT, 60, 0).latitude, 5)
+  })
+
+  it('(a) keeps a stationary receiver with 3 m noise close to the true spot once the window is full', () => {
+    const random = seededRandom(7)
+    let state = INITIAL_GPS_STATE
+    let worstShown = 0
+    let worstRaw = 0
+    let totalShown = 0
+    let count = 0
+    for (let i = 0; i < 60; i += 1) {
+      const noisy = offsetMetres(TRUE_SPOT, (random() * 2 - 1) * 3, (random() * 2 - 1) * 3)
+      state = reduceLine(state, ggaAt(noisy), 1000 + i * 1000)
+      worstRaw = Math.max(worstRaw, distanceMeters(noisy, TRUE_SPOT))
+      if (i + 1 >= SMOOTHING_WINDOW) {
+        const error = distanceMeters(state.shown, TRUE_SPOT)
+        worstShown = Math.max(worstShown, error)
+        totalShown += error
+        count += 1
+      }
+    }
+    // Averaging five readings brings the typical error to about 1 m. Across many simulated runs, the odd moment
+    // reaches 2 to 3 m, so the worst-case bound is 3 m.
+    expect(totalShown / count).toBeLessThan(1.5)
+    expect(worstShown).toBeLessThan(3)
+    expect(worstShown).toBeLessThan(worstRaw)
+  })
+
+  it('(b) still follows a real move of a few hundred metres', () => {
+    let state = INITIAL_GPS_STATE
+    for (let i = 0; i < SMOOTHING_WINDOW; i += 1) {
+      state = reduceLine(state, ggaAt(TRUE_SPOT), 1000 + i * 1000)
+    }
+    // Walk 300 m north in 30 one-second steps (36 km/h), then stand still at the end.
+    const end = offsetMetres(TRUE_SPOT, 300, 0)
+    for (let step = 1; step <= 30; step += 1) {
+      state = reduceLine(state, ggaAt(offsetMetres(TRUE_SPOT, step * 10, 0)), 6000 + step * 1000)
+    }
+    for (let i = 0; i < SMOOTHING_WINDOW; i += 1) {
+      state = reduceLine(state, ggaAt(end), 36000 + i * 1000)
+    }
+    expect(state.heldJumps).toBe(0)
+    expect(distanceMeters(TRUE_SPOT, state.shown)).toBeGreaterThan(290)
+    expect(distanceMeters(state.shown, end)).toBeLessThan(2)
+    expect(state.trail.length).toBeGreaterThan(30)
+  })
+
+  it('(c) rejects a jump above 200 km/h and keeps it out of the window', () => {
+    let state = INITIAL_GPS_STATE
+    for (let i = 0; i < SMOOTHING_WINDOW; i += 1) {
+      state = reduceLine(state, ggaAt(TRUE_SPOT), 1000 + i * 1000)
+    }
+    const before = state
+    // About 111 km north, one second later.
+    const far = offsetMetres(TRUE_SPOT, 111000, 0)
+    state = reduceLine(state, ggaAt(far), 6000)
+    expect(state.heldJumps).toBe(1)
+    expect(state.recent).toBe(before.recent)
+    expect(state.shown).toBe(before.shown)
+    expect(state.trail).toBe(before.trail)
+    // The next normal reading is averaged only with the fixes at the true spot.
+    state = reduceLine(state, ggaAt(TRUE_SPOT), 7000)
+    expect(state.recent.every((p) => distanceMeters(p, TRUE_SPOT) < 5)).toBe(true)
+    expect(distanceMeters(state.shown, TRUE_SPOT)).toBeLessThan(2)
+  })
+
+  it('starts a new window at a confirmed jump, so the shown spot moves at once', () => {
+    let state = reduceLine(INITIAL_GPS_STATE, FIX_GGA, 5000)
+    const far = offsetMetres(TRUE_SPOT, 1000000, 0)
+    for (let i = 1; i <= 3; i += 1) state = reduceLine(state, ggaAt(far), 5000 + i * 1000)
+    state = reduceLine(state, ggaAt(far), 9000)
+    expect(state.recent).toHaveLength(1)
+    expect(distanceMeters(state.shown, far)).toBeLessThan(1)
   })
 })
