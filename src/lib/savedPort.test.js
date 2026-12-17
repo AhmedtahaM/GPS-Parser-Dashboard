@@ -105,7 +105,75 @@ describe('saved COM port', () => {
     expect(findSavedPort([DEVICE], { portIndex: 0 })).toBe(-1)
     expect(findSavedPort([DEVICE], { portUsb: '' })).toBe(-1)
     expect(findSavedPort([usbPort(null, null)], { portUsb: '' })).toBe(-1)
-    expect(restorePlan([DEVICE], { portIndex: 0 })).toEqual({ action: 'choose', text: PORT_NOT_FOUND_TEXT })
+    // No USB id was saved and only one port is plugged in: nothing can disagree, so the single port is used.
+    expect(restorePlan([DEVICE], { portIndex: 0 })).toEqual({ action: 'connect', index: 0 })
+  })
+
+  it('single port without USB ids auto-connects on start', async () => {
+    // The browser gives no USB ids for a virtual port, so the saved identity cannot match it.
+    const open = vi.fn().mockResolvedValue(true)
+    const noIds = usbPort(null, null)
+    // Saved from a port that had no USB ids, so no USB id was saved.
+    expect(await autoConnectOnStart([noIds], { portIndex: 0, portUsb: '' }, open)).toEqual({
+      action: 'connected',
+      index: 0,
+    })
+    // Saved with a USB id that this port cannot show.
+    expect(await autoConnectOnStart([noIds], { portIndex: 2, portUsb: '1a86:7523' }, open)).toEqual({
+      action: 'connected',
+      index: 0,
+    })
+    expect(open).toHaveBeenCalledTimes(2)
+    expect(open).toHaveBeenCalledWith(noIds)
+  })
+
+  it('single port with no saved USB id connects even when the port has USB ids', () => {
+    expect(restorePlan([DEVICE], { portIndex: 4, portUsb: '' })).toEqual({ action: 'connect', index: 0 })
+    expect(restorePlan([OTHER], { portIndex: 0 })).toEqual({ action: 'connect', index: 0 })
+  })
+
+  it('several ports without USB ids do not auto-connect', async () => {
+    const open = vi.fn().mockResolvedValue(true)
+    const ports = [usbPort(null, null), usbPort(null, null)]
+    expect(await autoConnectOnStart(ports, { portIndex: 0, portUsb: '' }, open)).toEqual({
+      action: 'choose',
+      text: PORT_NOT_FOUND_TEXT,
+    })
+    expect(await autoConnectOnStart(ports, { portIndex: 1, portUsb: '1a86:7523' }, open)).toEqual({
+      action: 'choose',
+      text: PORT_NOT_FOUND_TEXT,
+    })
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('single port with the saved USB id connects, wherever the saved place was', async () => {
+    const saved = { portIndex: 3, portUsb: '1a86:7523' }
+    const open = vi.fn().mockResolvedValue(true)
+    expect(restorePlan([DEVICE], saved)).toEqual({ action: 'connect', index: 0 })
+    expect(await autoConnectOnStart([DEVICE], saved, open)).toEqual({ action: 'connected', index: 0 })
+    expect(open).toHaveBeenCalledWith(DEVICE)
+  })
+
+  it('single port with a different USB id does not connect and shows the picker', async () => {
+    const saved = { portIndex: 0, portUsb: '1a86:7523' }
+    const open = vi.fn().mockResolvedValue(true)
+    expect(await autoConnectOnStart([OTHER], saved, open)).toEqual({ action: 'choose', text: PORT_NOT_FOUND_TEXT })
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('two ports, one with the saved USB id and one without ids, connects to the match', () => {
+    expect(restorePlan([usbPort(null, null), DEVICE], { portIndex: 0, portUsb: '1a86:7523' })).toEqual({
+      action: 'connect',
+      index: 1,
+    })
+  })
+
+  it('a failed connect on the single port without USB ids shows the message once, no retry', async () => {
+    const open = vi.fn().mockResolvedValue(false)
+    const noIds = usbPort(null, null)
+    const result = await autoConnectOnStart([noIds], { portIndex: 0, portUsb: '' }, open)
+    expect(result).toEqual({ action: 'failed', index: 0, text: AUTO_CONNECT_FAILED_TEXT })
+    expect(open).toHaveBeenCalledTimes(1)
   })
 
   it('a failed auto-connect shows the message and does not loop', async () => {

@@ -41,13 +41,23 @@ export function findSavedPort(ports, saved) {
   return found.length === 1 ? found[0] : -1
 }
 
+// True when the only port in the list may be connected by itself. That is when there is no saved USB id to
+// compare, or the port has no USB ids so it cannot be compared. A port that reports a different USB id is a
+// different device, so it is not connected.
+function singlePortCanConnect(port, portUsb) {
+  if (typeof portUsb !== 'string' || portUsb === '') return true
+  return portUsbKey(port) === ''
+}
+
 // What to do when the page starts.
-// 'none': nothing was saved. 'connect': exactly one port has the saved USB id, so select it and connect.
+// 'none': nothing was saved. 'connect': select one port and connect. That is the port with the saved USB id,
+// or the only port in the list when it has no USB ids or no USB id was saved.
 // 'choose': show the picker with the text, and connect to nothing.
 export function restorePlan(ports, saved) {
   if (saved?.portIndex === undefined && saved?.portUsb === undefined) return { action: 'none' }
   const found = matchingPortIndexes(ports, saved?.portUsb)
   if (found.length === 1) return { action: 'connect', index: found[0] }
+  if (ports.length === 1 && singlePortCanConnect(ports[0], saved?.portUsb)) return { action: 'connect', index: 0 }
   if (found.length === 0) return { action: 'choose', text: PORT_NOT_FOUND_TEXT }
   return { action: 'choose', text: PORT_CHOOSE_ONE_TEXT }
 }
