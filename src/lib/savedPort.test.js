@@ -3,7 +3,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { loadSettings, saveSettings } from '../../bridge/settingsStore.js'
-import { findSavedPort, PORT_CHOOSE_AGAIN_TEXT, portUsbKey, restorePlan, savedPortPatch } from './savedPort.js'
+import {
+  AUTO_CONNECT_FAILED_TEXT,
+  autoConnectOnStart,
+  findSavedPort,
+  matchingPortIndexes,
+  PORT_CHOOSE_ONE_TEXT,
+  PORT_NOT_FOUND_TEXT,
+  portUsbKey,
+  restorePlan,
+  savedPortPatch,
+} from './savedPort.js'
 
 // A fake Web Serial port that reports the given USB ids, the same way the browser does.
 const usbPort = (usbVendorId, usbProductId) => ({
@@ -42,26 +52,48 @@ describe('saved COM port', () => {
     expect(savedPortPatch([OTHER], DEVICE)).toBeNull()
   })
 
-  it('restores the saved port when the device still reports it in the same place', () => {
+  it('auto-connects a saved device that is in a different place in the list', () => {
+    // Saved as place 1. After a replug the same device is listed first.
     const saved = { portIndex: 1, portUsb: '1a86:7523' }
-    expect(findSavedPort([OTHER, DEVICE], saved)).toBe(1)
-    expect(restorePlan([OTHER, DEVICE], saved)).toEqual({ action: 'select', index: 1 })
+    expect(findSavedPort([DEVICE, OTHER], saved)).toBe(0)
+    expect(restorePlan([DEVICE, OTHER], saved)).toEqual({ action: 'connect', index: 0 })
   })
 
-  it('does not select a saved port that is missing from the list and asks for the port again', () => {
+  it('still auto-connects when the device is in the same place', () => {
+    const saved = { portIndex: 1, portUsb: '1a86:7523' }
+    expect(restorePlan([OTHER, DEVICE], saved)).toEqual({ action: 'connect', index: 1 })
+  })
+
+  it('matches on the USB id only, so the saved place does not matter', () => {
+    // Saved as place 5, but the device is now the only port, at place 0.
+    const saved = { portIndex: 5, portUsb: '1a86:7523' }
+    expect(restorePlan([DEVICE], saved)).toEqual({ action: 'connect', index: 0 })
+  })
+
+  it('connects to nothing and shows the picker when no port has the saved USB id', () => {
     const saved = { portIndex: 1, portUsb: '1a86:7523' }
     // The device is unplugged: only one other port is left.
-    expect(restorePlan([OTHER], saved)).toEqual({ action: 'choose-again', text: PORT_CHOOSE_AGAIN_TEXT })
+    expect(restorePlan([OTHER], saved)).toEqual({ action: 'choose', text: PORT_NOT_FOUND_TEXT })
     // The list is empty.
-    expect(restorePlan([], saved)).toEqual({ action: 'choose-again', text: PORT_CHOOSE_AGAIN_TEXT })
+    expect(restorePlan([], saved)).toEqual({ action: 'choose', text: PORT_NOT_FOUND_TEXT })
   })
 
-  it('asks for the port again after a replug gives the device another number', () => {
-    // Saved as port 1. After the replug the device is listed first, so the port at place 1 is another device.
+  it('does not match a device with another USB id that sits at the saved place', () => {
     const saved = { portIndex: 1, portUsb: '1a86:7523' }
-    expect(restorePlan([DEVICE, OTHER], saved).action).toBe('choose-again')
-    // The device comes back at the same place but a different USB id: still not the same port.
-    expect(restorePlan([OTHER, usbPort(0x2341, 0x0043)], saved).action).toBe('choose-again')
+    expect(restorePlan([DEVICE, OTHER], { portIndex: 1, portUsb: '2341:0043' })).toEqual({
+      action: 'choose',
+      text: PORT_NOT_FOUND_TEXT,
+    })
+    // The device comes back at the same place but with a different USB id: not the same device.
+    expect(restorePlan([OTHER, usbPort(0x2341, 0x0043)], saved)).toEqual({ action: 'choose', text: PORT_NOT_FOUND_TEXT })
+  })
+
+  it('shows the picker to choose one when two ports have the saved USB id, and does not guess', () => {
+    const saved = { portIndex: 0, portUsb: '1a86:7523' }
+    const twin = usbPort(0x1a86, 0x7523)
+    expect(matchingPortIndexes([DEVICE, OTHER, twin], saved.portUsb)).toEqual([0, 2])
+    expect(findSavedPort([DEVICE, OTHER, twin], saved)).toBe(-1)
+    expect(restorePlan([DEVICE, OTHER, twin], saved)).toEqual({ action: 'choose', text: PORT_CHOOSE_ONE_TEXT })
   })
 
   it('does nothing on start when no port was saved', () => {
@@ -71,8 +103,53 @@ describe('saved COM port', () => {
 
   it('does not select anything from incomplete saved values', () => {
     expect(findSavedPort([DEVICE], { portIndex: 0 })).toBe(-1)
-    expect(findSavedPort([DEVICE], { portUsb: '1a86:7523' })).toBe(-1)
-    expect(restorePlan([DEVICE], { portIndex: 0 })).toEqual({ action: 'choose-again', text: PORT_CHOOSE_AGAIN_TEXT })
+    expect(findSavedPort([DEVICE], { portUsb: '' })).toBe(-1)
+    expect(findSavedPort([usbPort(null, null)], { portUsb: '' })).toBe(-1)
+    expect(restorePlan([DEVICE], { portIndex: 0 })).toEqual({ action: 'choose', text: PORT_NOT_FOUND_TEXT })
+  })
+
+  it('a failed auto-connect shows the message and does not loop', async () => {
+    const saved = { portIndex: 0, portUsb: '1a86:7523' }
+    const open = vi.fn().mockResolvedValue(false)
+    const result = await autoConnectOnStart([DEVICE], saved, open)
+    expect(result).toEqual({ action: 'failed', index: 0, text: AUTO_CONNECT_FAILED_TEXT })
+    // Tried exactly once: no retry.
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith(DEVICE)
+  })
+
+  it('an auto-connect that throws is also reported once, with the message', async () => {
+    const saved = { portIndex: 0, portUsb: '1a86:7523' }
+    const open = vi.fn().mockRejectedValue(new Error('busy'))
+    const result = await autoConnectOnStart([DEVICE], saved, open)
+    expect(result.action).toBe('failed')
+    expect(result.text).toBe(AUTO_CONNECT_FAILED_TEXT)
+    expect(open).toHaveBeenCalledTimes(1)
+  })
+
+  it('a successful auto-connect opens only the matched device', async () => {
+    const saved = { portIndex: 1, portUsb: '1a86:7523' }
+    const open = vi.fn().mockResolvedValue(true)
+    const result = await autoConnectOnStart([DEVICE, OTHER], saved, open)
+    expect(result).toEqual({ action: 'connected', index: 0 })
+    expect(open).toHaveBeenCalledTimes(1)
+    expect(open).toHaveBeenCalledWith(DEVICE)
+  })
+
+  it('no matching device: auto-connect connects to nothing and shows the picker', async () => {
+    const saved = { portIndex: 1, portUsb: '1a86:7523' }
+    const open = vi.fn().mockResolvedValue(true)
+    const result = await autoConnectOnStart([OTHER], saved, open)
+    expect(result).toEqual({ action: 'choose', text: PORT_NOT_FOUND_TEXT })
+    expect(open).not.toHaveBeenCalled()
+  })
+
+  it('two matching devices: auto-connect connects to nothing and shows the picker', async () => {
+    const saved = { portIndex: 0, portUsb: '1a86:7523' }
+    const open = vi.fn().mockResolvedValue(true)
+    const result = await autoConnectOnStart([DEVICE, usbPort(0x1a86, 0x7523)], saved, open)
+    expect(result).toEqual({ action: 'choose', text: PORT_CHOOSE_ONE_TEXT })
+    expect(open).not.toHaveBeenCalled()
   })
 
   it('a saved port is restored from the settings file after a restart', () => {
@@ -80,7 +157,7 @@ describe('saved COM port', () => {
     saveSettings(file, { baudRate: 115200, host: '10.0.0.5', ...patch })
     const saved = loadSettings(file)
     expect(saved).toMatchObject({ baudRate: 115200, host: '10.0.0.5', portIndex: 1, portUsb: '1a86:7523' })
-    expect(restorePlan([OTHER, DEVICE], saved)).toEqual({ action: 'select', index: 1 })
+    expect(restorePlan([DEVICE, OTHER], saved)).toEqual({ action: 'connect', index: 0 })
   })
 
   it('a broken settings file gives no saved port, so the page starts from its defaults', () => {

@@ -35,7 +35,7 @@ function timestamp() {
 }
 
 // latestRef holds { fix, validGga, seq } from the shared GPS feed. seq grows only on valid positions.
-export default function ServerExitSettings({ selectedPort, connected, latestRef, className = '' }) {
+export default function ServerExitSettings({ selectedPort, connected, autoConnected = false, latestRef, className = '' }) {
   const [bridgeUrl, setBridgeUrl] = useState(DEFAULT_BRIDGE_URL)
   const [host, setHost] = useState('')
   const [port, setPort] = useState('')
@@ -52,6 +52,10 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
   const [errors, setErrors] = useState({})
   const [reconnecting, setReconnecting] = useState(false)
   const [saveNote, setSaveNote] = useState(null)
+  // True once the saved server address has been read from the settings file.
+  const [loaded, setLoaded] = useState(false)
+  // Set once the start-up forward has been tried, so it is never repeated on this page.
+  const autoStartedRef = useRef(false)
 
   const socketRef = useRef(null)
   const pendingRef = useRef(null)
@@ -298,23 +302,37 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
   useEffect(() => {
     let active = true
     loadSavedSettings().then((saved) => {
-      if (!active || !saved) return
-      const setters = {
-        bridgeUrl: setBridgeUrl,
-        host: setHost,
-        port: setPort,
-        protocol: setProtocol,
-        format: setFormat,
-        intervalSec: setIntervalSec,
+      if (!active) return
+      if (saved) {
+        const setters = {
+          bridgeUrl: setBridgeUrl,
+          host: setHost,
+          port: setPort,
+          protocol: setProtocol,
+          format: setFormat,
+          intervalSec: setIntervalSec,
+        }
+        for (const [key, set] of Object.entries(setters)) {
+          if (saved[key] !== undefined) set(saved[key])
+        }
       }
-      for (const [key, set] of Object.entries(setters)) {
-        if (saved[key] !== undefined) set(saved[key])
-      }
+      setLoaded(true)
     })
     return () => {
       active = false
     }
   }, [])
+
+  // On start, once the saved device has connected by itself and the saved server address is loaded, forward to
+  // the server with the same checks as Start Forwarding. Runs once. With no saved address it does nothing.
+  useEffect(() => {
+    if (autoStartedRef.current || !autoConnected || !connected || !loaded) return
+    autoStartedRef.current = true
+    if (!host && !port) return
+    onStart()
+    // onStart reads the current form values from this render, which are the saved ones.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoConnected, connected, loaded, host, port])
 
   // Saves one changed field to the settings file on this computer.
   const saveField = (patch) => saveSettingsPatch(patch).then((ok) => setSaveNote(ok ? null : SAVE_FAILED_TEXT))

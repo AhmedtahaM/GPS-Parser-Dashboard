@@ -3,7 +3,7 @@ import { INITIAL_GPS_STATE, reduceLine } from '../lib/gpsState.js'
 import { LineSplitter } from '../lib/lineSplitter.js'
 import { portLabel } from '../lib/portLabel.js'
 import { loadSavedSettings, saveSettingsPatch, SAVE_FAILED_TEXT } from '../lib/settingsApi.js'
-import { restorePlan, savedPortPatch } from '../lib/savedPort.js'
+import { autoConnectOnStart, savedPortPatch } from '../lib/savedPort.js'
 
 export const MAX_LINES = 200
 // Web Serial is only present in Chromium-based browsers on secure origins.
@@ -40,6 +40,8 @@ export function GpsFeedProvider({ children }) {
   // True after the first port list is read. The saved port is restored after both this and savedLoaded.
   const [listed, setListed] = useState(false)
   const restoredRef = useRef(false)
+  // True when the start-up connect opened the saved device. The server section reads it to forward on start.
+  const [autoConnected, setAutoConnected] = useState(false)
 
   // Lists ports this browser already has permission for.
   const scanPorts = useCallback(async () => {
@@ -119,30 +121,39 @@ export function GpsFeedProvider({ children }) {
     }
   }
 
-  const connect = async () => {
-    if (!selectedPort || portRef.current) return
-    setNotice(null)
+  // Opens a port with the saved settings and starts reading it. Returns true when it opened.
+  const openPort = async (port) => {
+    if (!port || portRef.current) return false
     try {
-      await selectedPort.open({
+      await port.open({
         baudRate: settings.baudRate,
         dataBits: settings.dataBits,
         parity: settings.parity,
         stopBits: settings.stopBits,
       })
     } catch {
-      setNotice({
-        type: 'error',
-        text: 'Could not open this port. Close other programs that may use it, then try again.',
-      })
-      return
+      return false
     }
-    portRef.current = selectedPort
-    setConnectedLabel(portLabel(selectedPort, ports.indexOf(selectedPort)))
+    portRef.current = port
+    setConnectedLabel(portLabel(port, ports.indexOf(port)))
     setLines([])
     latestRef.current = INITIAL_GPS_STATE
     setGps(INITIAL_GPS_STATE)
     setLink('connected')
-    readLoop(selectedPort)
+    readLoop(port)
+    return true
+  }
+
+  const connect = async () => {
+    if (!selectedPort || portRef.current) return
+    setNotice(null)
+    const opened = await openPort(selectedPort)
+    if (!opened) {
+      setNotice({
+        type: 'error',
+        text: 'Could not open this port. Close other programs that may use it, then try again.',
+      })
+    }
   }
 
   const disconnect = useCallback(async () => {
@@ -197,15 +208,29 @@ export function GpsFeedProvider({ children }) {
     }
   }, [])
 
-  // On start, selects the saved port if the device still reports it. Otherwise it asks for the port again.
-  // It never connects, and it does not override a port the member has already picked.
+  // On start, connects to the saved device when exactly one port has its USB id, wherever it is in the list.
+  // With no match or more than one match it shows the picker and connects to nothing. A failed connect shows
+  // a message and leaves Connect available. It runs once, and it does not override a port the member picked.
   useEffect(() => {
     if (!savedLoaded || !listed || restoredRef.current) return
     restoredRef.current = true
     if (selectedPort) return
-    const plan = restorePlan(ports, savedPortRef.current)
-    if (plan.action === 'select') setSelectedPort(ports[plan.index])
-    else if (plan.action === 'choose-again') setNotice({ type: 'warning', text: plan.text })
+    autoConnectOnStart(ports, savedPortRef.current, openPort).then((result) => {
+      if (result.action === 'none') return
+      if (result.action === 'choose') {
+        setNotice({ type: 'warning', text: result.text })
+        return
+      }
+      setSelectedPort(ports[result.index])
+      if (result.action === 'connected') {
+        setNotice(null)
+        setAutoConnected(true)
+      } else {
+        setNotice({ type: 'error', text: result.text })
+      }
+    })
+    // openPort is recreated each render. This effect runs once, on the render where the list and settings are ready.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedLoaded, listed, ports, selectedPort])
 
   // Changes the connection settings and saves them to the settings file on this computer.
@@ -249,6 +274,7 @@ export function GpsFeedProvider({ children }) {
       scanning,
       link,
       connected: link === 'connected',
+      autoConnected,
       connectedLabel,
       settings,
       updateSettings,
@@ -264,7 +290,7 @@ export function GpsFeedProvider({ children }) {
     }),
     // connect and addPort are recreated each render but only read state that is listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ports, selectedPort, scanning, link, connectedLabel, settings, lines, gps, notice, scanPorts, disconnect, updateSettings, choosePort],
+    [ports, selectedPort, scanning, link, autoConnected, connectedLabel, settings, lines, gps, notice, scanPorts, disconnect, updateSettings, choosePort],
   )
 
   return <GpsFeedContext.Provider value={value}>{children}</GpsFeedContext.Provider>

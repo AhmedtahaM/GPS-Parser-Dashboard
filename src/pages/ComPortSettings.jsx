@@ -32,6 +32,7 @@ export default function ComPortSettings() {
     scanning,
     link,
     connected,
+    autoConnected,
     connectedLabel,
     settings,
     updateSettings,
@@ -214,6 +215,7 @@ export default function ComPortSettings() {
           className="xl:col-span-2"
           selectedPort={selectedPort}
           connected={connected}
+          autoConnected={autoConnected}
           latestRef={latestRef}
         />
       </div>
