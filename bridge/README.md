@@ -46,3 +46,11 @@ $env:PORT=8787; node bridge.js
 ## Testing
 
 The bridge was tested with a small local TCP listener on this computer only. It has not been tested with your real server or GNSS device yet.
+
+## Saved settings
+
+The dashboard's connection settings (Baud Rate, Data Bits, Parity, Stop Bits) and its Server Exit settings (server IP, port, protocol, send format, interval and bridge address) are saved to a small file on this computer: `bridge/settings/dashboard-settings.json`. The file is loaded when the dashboard opens, so the values stay after a refresh.
+
+- The bridge must be running for settings to be saved and loaded.
+- The file holds only these settings. No passwords or tokens are saved.
+- To go back to the built-in defaults, stop the bridge and delete that file.

@@ -34,7 +34,7 @@ export default function ComPortSettings() {
     connected,
     connectedLabel,
     settings,
-    setSettings,
+    updateSettings,
     lines,
     gps,
     latestRef,
@@ -128,7 +128,7 @@ export default function ComPortSettings() {
               id="baud-rate"
               label="Baud Rate"
               value={String(settings.baudRate)}
-              onChange={(e) => setSettings((s) => ({ ...s, baudRate: Number(e.target.value) }))}
+              onChange={(e) => updateSettings({ baudRate: Number(e.target.value) })}
               options={BAUD_OPTIONS}
               disabled={connected}
             />
@@ -136,7 +136,7 @@ export default function ComPortSettings() {
               id="data-bits"
               label="Data Bits"
               value={String(settings.dataBits)}
-              onChange={(e) => setSettings((s) => ({ ...s, dataBits: Number(e.target.value) }))}
+              onChange={(e) => updateSettings({ dataBits: Number(e.target.value) })}
               options={DATA_BITS_OPTIONS}
               disabled={connected}
             />
@@ -144,7 +144,7 @@ export default function ComPortSettings() {
               id="parity"
               label="Parity"
               value={settings.parity}
-              onChange={(e) => setSettings((s) => ({ ...s, parity: e.target.value }))}
+              onChange={(e) => updateSettings({ parity: e.target.value })}
               options={PARITY_OPTIONS}
               disabled={connected}
             />
@@ -152,7 +152,7 @@ export default function ComPortSettings() {
               id="stop-bits"
               label="Stop Bits"
               value={String(settings.stopBits)}
-              onChange={(e) => setSettings((s) => ({ ...s, stopBits: Number(e.target.value) }))}
+              onChange={(e) => updateSettings({ stopBits: Number(e.target.value) })}
               options={STOP_BITS_OPTIONS}
               disabled={connected}
             />

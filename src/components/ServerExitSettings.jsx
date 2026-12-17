@@ -21,6 +21,7 @@ import {
   validateHost,
   validatePort,
 } from '../lib/serverExit.js'
+import { loadSavedSettings, saveSettingsPatch, SAVE_FAILED_TEXT } from '../lib/settingsApi.js'
 
 const NO_PORT_TEXT = 'No GPS data - Please scan and select a port'
 const FORMAT_LABEL = { json: 'JSON', nmea: 'NMEA' }
@@ -50,6 +51,7 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
   const [rows, setRows] = useState([])
   const [errors, setErrors] = useState({})
   const [reconnecting, setReconnecting] = useState(false)
+  const [saveNote, setSaveNote] = useState(null)
 
   const socketRef = useRef(null)
   const pendingRef = useRef(null)
@@ -292,6 +294,31 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
     }
   }
 
+  // Fills the form from the saved settings file when the page opens. With no file the defaults stay.
+  useEffect(() => {
+    let active = true
+    loadSavedSettings().then((saved) => {
+      if (!active || !saved) return
+      const setters = {
+        bridgeUrl: setBridgeUrl,
+        host: setHost,
+        port: setPort,
+        protocol: setProtocol,
+        format: setFormat,
+        intervalSec: setIntervalSec,
+      }
+      for (const [key, set] of Object.entries(setters)) {
+        if (saved[key] !== undefined) set(saved[key])
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // Saves one changed field to the settings file on this computer.
+  const saveField = (patch) => saveSettingsPatch(patch).then((ok) => setSaveNote(ok ? null : SAVE_FAILED_TEXT))
+
   // Sends at most one packet per interval, built from the newest fix.
   useEffect(() => {
     if (!forwarding) return undefined
@@ -362,7 +389,10 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
             label="Server IP"
             placeholder="Enter Server IP"
             value={host}
-            onChange={(e) => setHost(e.target.value)}
+            onChange={(e) => {
+              setHost(e.target.value)
+              saveField({ host: e.target.value })
+            }}
             disabled={busy}
             error={errors.host}
           />
@@ -371,7 +401,10 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
             label="Server Port"
             placeholder="Enter Server Port"
             value={port}
-            onChange={(e) => setPort(e.target.value)}
+            onChange={(e) => {
+              setPort(e.target.value)
+              saveField({ port: e.target.value })
+            }}
             disabled={busy}
             error={errors.port}
             inputMode="numeric"
@@ -383,7 +416,10 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
             id="server-protocol"
             label="Protocol"
             value={protocol}
-            onChange={(e) => setProtocol(e.target.value)}
+            onChange={(e) => {
+              setProtocol(e.target.value)
+              saveField({ protocol: e.target.value })
+            }}
             options={PROTOCOL_OPTIONS}
             disabled={busy}
           />
@@ -391,7 +427,10 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
             id="server-format"
             label="Send Format"
             value={format}
-            onChange={(e) => setFormat(e.target.value)}
+            onChange={(e) => {
+              setFormat(e.target.value)
+              saveField({ format: e.target.value })
+            }}
             options={FORMAT_OPTIONS}
             disabled={busy}
           />
@@ -399,7 +438,10 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
             id="server-interval"
             label="Send Interval"
             value={intervalSec}
-            onChange={(e) => setIntervalSec(e.target.value)}
+            onChange={(e) => {
+              setIntervalSec(e.target.value)
+              saveField({ intervalSec: e.target.value })
+            }}
             options={INTERVAL_OPTIONS}
             disabled={busy}
           />
@@ -409,7 +451,10 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
           id="bridge-address"
           label="Bridge address"
           value={bridgeUrl}
-          onChange={(e) => setBridgeUrl(e.target.value)}
+          onChange={(e) => {
+            setBridgeUrl(e.target.value)
+            saveField({ bridgeUrl: e.target.value })
+          }}
           disabled={busy}
           error={errors.bridge}
         />
@@ -435,6 +480,7 @@ export default function ServerExitSettings({ selectedPort, connected, latestRef,
 
         {detail && <Notice type={detail.type}>{detail.text}</Notice>}
         {testNote && <Notice type={testNote.type}>{testNote.text}</Notice>}
+        {saveNote && <Notice type="warning">{saveNote}</Notice>}
         {forwarding && !connected && (
           <Notice type="warning">Connect the COM port on this page to send GPS data.</Notice>
         )}

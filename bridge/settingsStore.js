@@ -1,0 +1,61 @@
+// Keeps the dashboard settings in a small JSON file on this computer, in the settings folder next to the bridge.
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+export const SETTINGS_FILE = path.join(
+  path.dirname(fileURLToPath(import.meta.url)),
+  'settings',
+  'dashboard-settings.json',
+)
+
+// Only these keys are ever written. Anything else (for example a password or token) is dropped.
+const RULES = {
+  baudRate: (v) => [4800, 9600, 19200, 38400, 57600, 115200].includes(v),
+  dataBits: (v) => [7, 8].includes(v),
+  parity: (v) => ['none', 'even', 'odd'].includes(v),
+  stopBits: (v) => [1, 2].includes(v),
+  bridgeUrl: (v) => typeof v === 'string' && v.length <= 200 && /^wss?:\/\//.test(v),
+  host: (v) => typeof v === 'string' && v.length <= 253,
+  port: (v) => typeof v === 'string' && /^\d{0,5}$/.test(v),
+  protocol: (v) => ['TCP', 'UDP'].includes(v),
+  format: (v) => ['json', 'nmea'].includes(v),
+  intervalSec: (v) => ['1', '5', '10'].includes(v),
+}
+
+// Keeps only the known keys with allowed values. A bad value is left out, so the app uses its own default for it.
+export function cleanSettings(input) {
+  const out = {}
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out
+  for (const [key, allowed] of Object.entries(RULES)) {
+    if (Object.prototype.hasOwnProperty.call(input, key) && allowed(input[key])) out[key] = input[key]
+  }
+  return out
+}
+
+// Reads the saved settings. A missing or broken file gives no saved settings, so the app starts from its defaults.
+export function loadSettings(file) {
+  let text
+  try {
+    text = fs.readFileSync(file, 'utf8')
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.warn(`settings file could not be read: ${err.code || 'unknown'}`)
+    return {}
+  }
+  try {
+    return cleanSettings(JSON.parse(text))
+  } catch {
+    console.warn('settings file is not valid JSON, using defaults')
+    return {}
+  }
+}
+
+// Merges the given values into the saved ones and writes the whole file in one step.
+export function saveSettings(file, patch) {
+  const next = { ...loadSettings(file), ...cleanSettings(patch) }
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const tmp = `${file}.tmp`
+  fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`)
+  fs.renameSync(tmp, file)
+  return next
+}

@@ -1,7 +1,9 @@
 // Local bridge.
 import net from 'node:net'
 import dgram from 'node:dgram'
+import http from 'node:http'
 import { WebSocket, WebSocketServer } from 'ws'
+import { loadSettings, saveSettings, SETTINGS_FILE } from './settingsStore.js'
 
 const HOST = process.env.HOST || '127.0.0.1'
 const PORT = Number(process.env.PORT || 8787)
@@ -78,9 +80,64 @@ function connectSocket(protocol, host, port) {
   })
 }
 
+const MAX_SETTINGS_BYTES = 4096
+
+function sendJson(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json' })
+  res.end(JSON.stringify(body))
+}
+
+// Reads a JSON body and refuses anything larger than the settings limit.
+async function readJson(req) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of req) {
+    size += chunk.length
+    if (size > MAX_SETTINGS_BYTES) throw Object.assign(new Error('too large'), { status: 413 })
+    chunks.push(chunk)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
+// Small local API for the saved settings: GET reads them, PUT saves the fields it is sent.
+async function handleHttp(req, res) {
+  const { origin } = req.headers
+  if (!originOk(origin)) return sendJson(res, 403, { ok: false, error: 'Origin not allowed.' })
+  if (origin) {
+    res.setHeader('Access-Control-Allow-Origin', origin)
+    res.setHeader('Vary', 'Origin')
+    res.setHeader('Access-Control-Allow-Private-Network', 'true')
+  }
+  if (req.method === 'OPTIONS') {
+    res.setHeader('Access-Control-Allow-Methods', 'GET, PUT')
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type')
+    res.writeHead(204)
+    return res.end()
+  }
+  if (req.url !== '/settings') return sendJson(res, 404, { ok: false, error: 'Not found.' })
+  if (req.method === 'GET') return sendJson(res, 200, { ok: true, settings: loadSettings(SETTINGS_FILE) })
+  if (req.method !== 'PUT') return sendJson(res, 405, { ok: false, error: 'Method not allowed.' })
+  let patch
+  try {
+    patch = await readJson(req)
+  } catch (err) {
+    return sendJson(res, err.status || 400, { ok: false, error: 'Settings are not valid.' })
+  }
+  try {
+    return sendJson(res, 200, { ok: true, settings: saveSettings(SETTINGS_FILE, patch) })
+  } catch (err) {
+    console.error(`settings save failed: ${err.code || 'unknown'}`)
+    return sendJson(res, 500, { ok: false, error: 'Could not save the settings file.' })
+  }
+}
+
+const server = http.createServer((req, res) => {
+  handleHttp(req, res).catch(() => {
+    if (!res.headersSent) sendJson(res, 500, { ok: false, error: 'Something went wrong.' })
+  })
+})
 const wss = new WebSocketServer({
-  host: HOST,
-  port: PORT,
+  server,
   maxPayload: MAX_PAYLOAD * 2,
   verifyClient: ({ origin }) => originOk(origin),
 })
@@ -183,8 +240,9 @@ wss.on('connection', (ws) => {
   })
 })
 
-wss.on('listening', () => console.log(`Bridge listening on ws://${HOST}:${PORT}`))
+server.on('listening', () => console.log(`Bridge listening on ws://${HOST}:${PORT}`))
+server.listen(PORT, HOST)
 process.on('SIGINT', () => {
   closeLink()
-  wss.close(() => process.exit(0))
+  process.exit(0)
 })

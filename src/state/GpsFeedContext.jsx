@@ -2,12 +2,18 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import { INITIAL_GPS_STATE, reduceLine } from '../lib/gpsState.js'
 import { LineSplitter } from '../lib/lineSplitter.js'
 import { portLabel } from '../lib/portLabel.js'
+import { loadSavedSettings, saveSettingsPatch, SAVE_FAILED_TEXT } from '../lib/settingsApi.js'
 
 export const MAX_LINES = 200
 // Web Serial is only present in Chromium-based browsers on secure origins.
 export const SERIAL_SUPPORTED = typeof navigator !== 'undefined' && 'serial' in navigator
 
+const COM_SETTING_KEYS = ['baudRate', 'dataBits', 'parity', 'stopBits']
 const GpsFeedContext = createContext(null)
+
+function pickKeys(source, keys) {
+  return Object.fromEntries(keys.filter((key) => source[key] !== undefined).map((key) => [key, source[key]]))
+}
 
 // Owns the serial connection and the GPS state, so every page reads the same live data.
 export function GpsFeedProvider({ children }) {
@@ -154,6 +160,27 @@ export function GpsFeedProvider({ children }) {
     }
   }
 
+  // Loads the saved connection settings once, when the app starts. With no file the defaults stay.
+  useEffect(() => {
+    let active = true
+    loadSavedSettings().then((saved) => {
+      if (!active || !saved) return
+      setSettings((prev) => ({ ...prev, ...pickKeys(saved, COM_SETTING_KEYS) }))
+    })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  // Changes the connection settings and saves them to the settings file on this computer.
+  const updateSettings = useCallback((patch) => {
+    setSettings((prev) => ({ ...prev, ...patch }))
+    saveSettingsPatch(patch).then((ok) => {
+      if (ok) setNotice((prev) => (prev?.text === SAVE_FAILED_TEXT ? null : prev))
+      else setNotice({ type: 'warning', text: SAVE_FAILED_TEXT })
+    })
+  }, [])
+
   useEffect(() => {
     scanPorts()
     if (!SERIAL_SUPPORTED) return undefined
@@ -187,7 +214,7 @@ export function GpsFeedProvider({ children }) {
       connected: link === 'connected',
       connectedLabel,
       settings,
-      setSettings,
+      updateSettings,
       lines,
       gps,
       latestRef,
@@ -200,7 +227,7 @@ export function GpsFeedProvider({ children }) {
     }),
     // connect and addPort are recreated each render but only read state that is listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ports, selectedPort, scanning, link, connectedLabel, settings, lines, gps, notice, scanPorts, disconnect],
+    [ports, selectedPort, scanning, link, connectedLabel, settings, lines, gps, notice, scanPorts, disconnect, updateSettings],
   )
 
   return <GpsFeedContext.Provider value={value}>{children}</GpsFeedContext.Provider>
