@@ -21,6 +21,9 @@ const RULES = {
   protocol: (v) => ['TCP', 'UDP'].includes(v),
   format: (v) => ['json', 'nmea'].includes(v),
   intervalSec: (v) => ['1', '5', '10'].includes(v),
+  // The chosen COM port: its place in the port list, and its USB id (vendor:product, or empty when it has none).
+  portIndex: (v) => Number.isInteger(v) && v >= 0 && v <= 999,
+  portUsb: (v) => typeof v === 'string' && /^([0-9a-f]{4}(:[0-9a-f]{4})?)?$/.test(v),
 }
 
 // Keeps only the known keys with allowed values. A bad value is left out, so the app uses its own default for it.

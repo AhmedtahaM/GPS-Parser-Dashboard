@@ -28,7 +28,7 @@ export default function ComPortSettings() {
   const {
     ports,
     selectedPort,
-    setSelectedPort,
+    choosePort,
     scanning,
     link,
     connected,
@@ -66,7 +66,7 @@ export default function ComPortSettings() {
 
   const onPortChange = (event) => {
     const index = Number(event.target.value)
-    setSelectedPort(event.target.value === '' ? null : ports[index] ?? null)
+    choosePort(event.target.value === '' ? null : ports[index] ?? null)
   }
 
   const show = (value, format = (v) => v) => (value === null || value === undefined ? null : format(value))

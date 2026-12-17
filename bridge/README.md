@@ -49,8 +49,9 @@ The bridge was tested with a small local TCP listener on this computer only. It 
 
 ## Saved settings
 
-The dashboard's connection settings (Baud Rate, Data Bits, Parity, Stop Bits) and its Server Exit settings (server IP, port, protocol, send format, interval and bridge address) are saved to a small file on this computer: `bridge/settings/dashboard-settings.json`. The file is loaded when the dashboard opens, so the values stay after a refresh.
+The dashboard's connection settings (Baud Rate, Data Bits, Parity, Stop Bits), its chosen COM port, and its Server Exit settings (server IP, port, protocol, send format, interval and bridge address) are saved to a small file on this computer: `bridge/settings/dashboard-settings.json`. The file is loaded when the dashboard opens, so the values stay after a refresh.
 
+- The COM port is remembered by its place in the port list and its USB id. When the dashboard opens, it selects the saved port if the computer still reports it in the same place. It never connects by itself: press Connect to start. If the port is not found (for example after a replug into another USB slot), the page asks you to choose the port again. The other saved settings are kept.
 - The bridge must be running for settings to be saved and loaded.
 - The file holds only these settings. No passwords or tokens are saved.
 - To go back to the built-in defaults, stop the bridge and delete that file.

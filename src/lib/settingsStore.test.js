@@ -68,6 +68,14 @@ describe('saved settings file', () => {
     expect(loadSettings(file)).toEqual({ baudRate: 19200 })
   })
 
+  it('keeps the chosen COM port place and USB id, and drops bad port values', () => {
+    saveSettings(file, { portIndex: 2, portUsb: '1a86:7523' })
+    expect(loadSettings(file)).toEqual({ portIndex: 2, portUsb: '1a86:7523' })
+    expect(cleanSettings({ portIndex: -1, portUsb: '1a86:75' })).toEqual({})
+    expect(cleanSettings({ portIndex: '2', portUsb: 'COM8' })).toEqual({})
+    expect(cleanSettings({ portIndex: 1000, portUsb: '' })).toEqual({ portUsb: '' })
+  })
+
   it('ignores a file whose content is not an object', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     mkdirSync(join(dir, 'settings'), { recursive: true })

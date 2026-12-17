@@ -3,6 +3,7 @@ import { INITIAL_GPS_STATE, reduceLine } from '../lib/gpsState.js'
 import { LineSplitter } from '../lib/lineSplitter.js'
 import { portLabel } from '../lib/portLabel.js'
 import { loadSavedSettings, saveSettingsPatch, SAVE_FAILED_TEXT } from '../lib/settingsApi.js'
+import { restorePlan, savedPortPatch } from '../lib/savedPort.js'
 
 export const MAX_LINES = 200
 // Web Serial is only present in Chromium-based browsers on secure origins.
@@ -33,6 +34,12 @@ export function GpsFeedProvider({ children }) {
   const pipeRef = useRef(null)
   // Newest GPS state. The Server Exit section reads it between renders.
   const latestRef = useRef(INITIAL_GPS_STATE)
+  // The saved port values from the settings file, once loaded. Used once, on start.
+  const savedPortRef = useRef(null)
+  const [savedLoaded, setSavedLoaded] = useState(false)
+  // True after the first port list is read. The saved port is restored after both this and savedLoaded.
+  const [listed, setListed] = useState(false)
+  const restoredRef = useRef(false)
 
   // Lists ports this browser already has permission for.
   const scanPorts = useCallback(async () => {
@@ -42,6 +49,7 @@ export function GpsFeedProvider({ children }) {
       const granted = await navigator.serial.getPorts()
       setPorts(granted)
       setSelectedPort((prev) => (prev && granted.includes(prev) ? prev : null))
+      setListed(true)
       return granted
     } catch {
       setNotice({ type: 'error', text: 'Could not list the ports. Reload the page and try again.' })
@@ -145,6 +153,21 @@ export function GpsFeedProvider({ children }) {
     await teardown(port)
   }, [teardown])
 
+  // Selects a port and saves its place and USB id to the settings file, so the next start can pick it again.
+  const choosePort = useCallback(
+    (port, list = ports) => {
+      setSelectedPort(port)
+      const patch = port ? savedPortPatch(list, port) : null
+      if (!patch) return
+      savedPortRef.current = patch
+      saveSettingsPatch(patch).then((ok) => {
+        if (ok) setNotice((prev) => (prev?.text === SAVE_FAILED_TEXT ? null : prev))
+        else setNotice({ type: 'warning', text: SAVE_FAILED_TEXT })
+      })
+    },
+    [ports],
+  )
+
   // Asks the browser's own picker for a port, then rescans.
   const addPort = async () => {
     setNotice(null)
@@ -152,7 +175,7 @@ export function GpsFeedProvider({ children }) {
       const granted = await navigator.serial.requestPort()
       const list = await scanPorts()
       const found = list.find((port) => port === granted)
-      if (found) setSelectedPort(found)
+      if (found) choosePort(found, list)
     } catch (err) {
       if (err?.name !== 'NotFoundError') {
         setNotice({ type: 'error', text: 'Could not add a port. Try again.' })
@@ -164,13 +187,26 @@ export function GpsFeedProvider({ children }) {
   useEffect(() => {
     let active = true
     loadSavedSettings().then((saved) => {
-      if (!active || !saved) return
-      setSettings((prev) => ({ ...prev, ...pickKeys(saved, COM_SETTING_KEYS) }))
+      if (!active) return
+      if (saved) setSettings((prev) => ({ ...prev, ...pickKeys(saved, COM_SETTING_KEYS) }))
+      savedPortRef.current = saved
+      setSavedLoaded(true)
     })
     return () => {
       active = false
     }
   }, [])
+
+  // On start, selects the saved port if the device still reports it. Otherwise it asks for the port again.
+  // It never connects, and it does not override a port the member has already picked.
+  useEffect(() => {
+    if (!savedLoaded || !listed || restoredRef.current) return
+    restoredRef.current = true
+    if (selectedPort) return
+    const plan = restorePlan(ports, savedPortRef.current)
+    if (plan.action === 'select') setSelectedPort(ports[plan.index])
+    else if (plan.action === 'choose-again') setNotice({ type: 'warning', text: plan.text })
+  }, [savedLoaded, listed, ports, selectedPort])
 
   // Changes the connection settings and saves them to the settings file on this computer.
   const updateSettings = useCallback((patch) => {
@@ -209,6 +245,7 @@ export function GpsFeedProvider({ children }) {
       ports,
       selectedPort,
       setSelectedPort,
+      choosePort,
       scanning,
       link,
       connected: link === 'connected',
@@ -227,7 +264,7 @@ export function GpsFeedProvider({ children }) {
     }),
     // connect and addPort are recreated each render but only read state that is listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ports, selectedPort, scanning, link, connectedLabel, settings, lines, gps, notice, scanPorts, disconnect, updateSettings],
+    [ports, selectedPort, scanning, link, connectedLabel, settings, lines, gps, notice, scanPorts, disconnect, updateSettings, choosePort],
   )
 
   return <GpsFeedContext.Provider value={value}>{children}</GpsFeedContext.Provider>
