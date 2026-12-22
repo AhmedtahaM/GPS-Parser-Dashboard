@@ -57,6 +57,18 @@ export default function App() {
         </aside>
         <main className="min-w-0 flex-1 p-4 sm:p-6 lg:p-8">
           <CurrentPage />
+          <footer className="mt-10 border-t border-slate-200 pt-4 text-sm text-slate-600">
+            Developed by Ahmed Taha
+            {' · '}
+            <a
+              href="https://AhmedtahaM.github.io/ahmed-taha-portfolio/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-medium text-sky-700 underline hover:text-sky-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500"
+            >
+              Portfolio
+            </a>
+          </footer>
         </main>
       </div>
     </GpsFeedProvider>
