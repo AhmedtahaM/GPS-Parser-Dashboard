@@ -19,7 +19,14 @@ const RULES = {
   host: (v) => typeof v === 'string' && v.length <= 253,
   port: (v) => typeof v === 'string' && /^\d{0,5}$/.test(v),
   protocol: (v) => ['TCP', 'UDP'].includes(v),
-  format: (v) => ['json', 'nmea'].includes(v),
+  format: (v) => ['json', 'nmea', 't51'].includes(v),
+  // Device ID for the T51 packet: digits only, 4 to 16 digits (empty while not set).
+  deviceId: (v) => typeof v === 'string' && /^(\d{4,16})?$/.test(v),
+  // Optional T51 constants: a 6-digit time value (empty means the live fix time), and the flag text.
+  t51TimeField: (v) => typeof v === 'string' && /^(\d{6})?$/.test(v),
+  t51Flag: (v) => typeof v === 'string' && /^[A-Z0-9]{0,4}$/.test(v),
+  // Add a newline after each T51 packet. Off by default: the T51 text is sent as-is.
+  t51Newline: (v) => typeof v === 'boolean',
   intervalSec: (v) => ['1', '5', '10'].includes(v),
   // The chosen COM port: its place in the port list, and its USB id (vendor:product, or empty when it has none).
   portIndex: (v) => Number.isInteger(v) && v >= 0 && v <= 999,

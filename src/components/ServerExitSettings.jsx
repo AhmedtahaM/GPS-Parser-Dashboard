@@ -16,15 +16,18 @@ import {
   STATUS_NOT_FORWARDING,
   STATUS_UNREACHABLE,
   statusForBridgeState,
+  terminatorFor,
   testResultText,
   validateBridgeUrl,
   validateHost,
   validatePort,
 } from '../lib/serverExit.js'
+import { buildT51Packet, T51_FLAG, T51_SAMPLE_FIX, T51_SAMPLE_NOW, validateDeviceId } from '../lib/t51.js'
 import { loadSavedSettings, saveSettingsPatch, SAVE_FAILED_TEXT } from '../lib/settingsApi.js'
 
 const NO_PORT_TEXT = 'No GPS data - Please scan and select a port'
-const FORMAT_LABEL = { json: 'JSON', nmea: 'NMEA' }
+const FORMAT_LABEL = { json: 'JSON', nmea: 'NMEA', t51: 'T51' }
+const NO_DEVICE_PREVIEW = 'Enter a Device ID (4 to 16 digits) to see the packet.'
 const SERVER_HINT = {
   'Connection Refused': 'The server refused the connection. Check the IP address and port.',
   [STATUS_UNREACHABLE]: 'The server could not be reached. Check the IP address, the port and the network.',
@@ -42,6 +45,12 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
   const [protocol, setProtocol] = useState('TCP')
   const [format, setFormat] = useState('json')
   const [intervalSec, setIntervalSec] = useState('1')
+  const [deviceId, setDeviceId] = useState('')
+  // T51 constants: set in the settings file only (no field on this page). Empty time field means the fix time.
+  const [t51TimeField, setT51TimeField] = useState('')
+  const [t51Flag, setT51Flag] = useState(T51_FLAG)
+  const [t51Newline, setT51Newline] = useState(false)
+  const [preview, setPreview] = useState({ text: '', note: '' })
   const [forwarding, setForwarding] = useState(false)
   const [pending, setPending] = useState(null)
   const [status, setStatus] = useState(STATUS_NOT_FORWARDING)
@@ -228,12 +237,19 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
       }
     })
 
-  const checkInputs = () => {
+  // forStart also checks the Device ID, which only T51 needs. Test connection does not.
+  const checkInputs = (forStart = false) => {
     const h = validateHost(host)
     const p = validatePort(port)
     const b = validateBridgeUrl(bridgeUrl)
-    setErrors({ host: h.ok ? null : h.error, port: p.ok ? null : p.error, bridge: b.ok ? null : b.error })
-    return h.ok && p.ok && b.ok ? { host: h.value, port: p.value } : null
+    const d = forStart && format === 't51' ? validateDeviceId(deviceId) : { ok: true }
+    setErrors({
+      host: h.ok ? null : h.error,
+      port: p.ok ? null : p.error,
+      bridge: b.ok ? null : b.error,
+      device: d.ok ? null : d.error,
+    })
+    return h.ok && p.ok && b.ok && d.ok ? { host: h.value, port: p.value } : null
   }
 
   const onStart = async () => {
@@ -242,10 +258,17 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
       setDetail({ type: 'error', text: NO_PORT_TEXT })
       return
     }
-    const target = checkInputs()
+    const target = checkInputs(true)
     if (!target) return
     setDetail(null)
-    sessionRef.current = { args: { host: target.host, port: target.port, protocol, format }, live: false }
+    const args = {
+      host: target.host,
+      port: target.port,
+      protocol,
+      format,
+      terminator: terminatorFor(format, t51Newline),
+    }
+    sessionRef.current = { args, live: false }
     attemptRef.current = 0
     await sendStart()
   }
@@ -263,7 +286,16 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
       pendingRef.current = 'start'
       setPending('start')
       lastSeqRef.current = -1
-      ws.send(JSON.stringify({ type: 'start', host: args.host, port: args.port, protocol: args.protocol, format: args.format }))
+      ws.send(
+        JSON.stringify({
+          type: 'start',
+          host: args.host,
+          port: args.port,
+          protocol: args.protocol,
+          format: args.format,
+          terminator: args.terminator,
+        }),
+      )
       setStatus(`${attemptRef.current > 0 ? 'Reconnecting' : 'Connecting'} to ${targetRef.current}...`)
     } catch {
       if (sessionRef.current !== session) return
@@ -283,7 +315,7 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
   }
 
   const onTest = async () => {
-    const target = checkInputs()
+    const target = checkInputs(false)
     if (!target) return
     setDetail(null)
     setTestNote({ type: 'info', text: 'Testing the connection...' })
@@ -311,6 +343,10 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
           protocol: setProtocol,
           format: setFormat,
           intervalSec: setIntervalSec,
+          deviceId: setDeviceId,
+          t51TimeField: setT51TimeField,
+          t51Flag: setT51Flag,
+          t51Newline: setT51Newline,
         }
         for (const [key, set] of Object.entries(setters)) {
           if (saved[key] !== undefined) set(saved[key])
@@ -347,7 +383,7 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
       const ws = socketRef.current
       const { fix } = latest
       if (!latest.validGga || fix.latitude === null || fix.longitude === null) return
-      const payload = buildPacket(format, fix, latest.validGga)
+      const payload = buildPacket(format, fix, latest.validGga, { deviceId, timeField: t51TimeField, flag: t51Flag })
       if (!payload || !ws || ws.readyState !== WebSocket.OPEN) return
       lastSeqRef.current = latest.seq
       queueRef.current.push({
@@ -359,7 +395,26 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
       ws.send(JSON.stringify({ type: 'data', payload }))
     }, Number(intervalSec) * 1000)
     return () => window.clearInterval(timer)
-  }, [forwarding, intervalSec, format, latestRef])
+  }, [forwarding, intervalSec, format, latestRef, deviceId, t51TimeField, t51Flag])
+
+  // Test packet preview for T51: the live fix when there is one, otherwise the sample data from the sample packet.
+  useEffect(() => {
+    if (format !== 't51') return undefined
+    const build = () => {
+      const latest = latestRef.current
+      const live = Boolean(latest && latest.validGga && latest.fix && latest.fix.latitude !== null)
+      const text = buildT51Packet(live ? latest.fix : T51_SAMPLE_FIX, {
+        deviceId,
+        timeField: t51TimeField,
+        flag: t51Flag,
+        now: live ? undefined : T51_SAMPLE_NOW,
+      })
+      setPreview({ text: text ?? '', note: live ? 'Built from the live GPS fix.' : 'Sample data, no GPS fix yet.' })
+    }
+    build()
+    const timer = window.setInterval(build, 1000)
+    return () => window.clearInterval(timer)
+  }, [format, deviceId, t51TimeField, t51Flag, latestRef])
 
   // Leaving the page closes the bridge link, which stops forwarding.
   useEffect(
@@ -401,7 +456,7 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
       className={className}
     >
       <div className="space-y-5">
-        <div className="grid gap-4 md:grid-cols-2">
+        <div className="grid gap-4 md:grid-cols-3">
           <TextField
             id="server-ip"
             label="Server IP"
@@ -425,6 +480,21 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
             }}
             disabled={busy}
             error={errors.port}
+            inputMode="numeric"
+          />
+          <TextField
+            id="device-id"
+            label="Device ID"
+            placeholder="Enter Device ID (digits)"
+            value={deviceId}
+            onChange={(e) => {
+              // Digits only, at most 16. Other text is removed as it is typed.
+              const digits = e.target.value.replace(/\D/g, '').slice(0, 16)
+              setDeviceId(digits)
+              saveField({ deviceId: digits })
+            }}
+            disabled={busy}
+            error={errors.device}
             inputMode="numeric"
           />
         </div>
@@ -476,6 +546,21 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
           disabled={busy}
           error={errors.bridge}
         />
+
+        {format === 't51' && (
+          <div className="rounded-md border border-slate-200 px-4 py-3">
+            <h4 className="text-sm font-semibold text-slate-900">Test packet</h4>
+            <p className="mt-1 text-xs text-slate-500">{preview.text ? preview.note : ''}</p>
+            <p className="mt-2 break-all rounded bg-slate-50 px-3 py-2 font-mono text-xs text-slate-800" data-testid="t51-preview">
+              {preview.text || NO_DEVICE_PREVIEW}
+            </p>
+            {preview.text && (
+              <p className="mt-1 text-xs text-slate-500">
+                {t51Newline ? 'A newline is added after each packet.' : 'No newline is added after the packet.'}
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-wrap gap-2">
           <Button variant="primary" onClick={onStart} disabled={busy}>

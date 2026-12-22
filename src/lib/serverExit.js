@@ -1,5 +1,7 @@
 // Server Exit helpers: input checks, packet builder and status mapping.
 
+import { buildT51Packet } from './t51.js'
+
 export const DEFAULT_BRIDGE_URL = 'ws://127.0.0.1:8787'
 export const LOG_LIMIT = 100
 export const RETRY_FIRST_MS = 2000
@@ -11,6 +13,7 @@ export const PROTOCOL_OPTIONS = [
 export const FORMAT_OPTIONS = [
   { value: 'json', label: 'JSON' },
   { value: 'nmea', label: 'NMEA' },
+  { value: 't51', label: 'T51' },
 ]
 export const INTERVAL_OPTIONS = [
   { value: '1', label: '1 sec' },
@@ -112,8 +115,16 @@ export function buildJsonPacket(fix) {
   })
 }
 
-// Builds the text to send: JSON from the fix, or the raw GGA line for NMEA.
-export function buildPacket(format, fix, ggaLine) {
+// Builds the text to send: JSON from the fix, the raw GGA line for NMEA, or the T51 record (see t51.js).
+export function buildPacket(format, fix, ggaLine, t51Opts = {}) {
   if (format === 'nmea') return ggaLine || null
+  if (format === 't51') return buildT51Packet(fix, t51Opts)
   return buildJsonPacket(fix)
+}
+
+// The line ending the bridge adds after each packet. JSON and NMEA always get a newline.
+// T51 gets none unless the t51Newline setting is on. The bridge accepts only '' or '\n'.
+export function terminatorFor(format, t51Newline = false) {
+  if (format === 't51') return t51Newline === true ? '\n' : ''
+  return '\n'
 }

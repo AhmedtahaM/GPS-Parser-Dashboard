@@ -12,6 +12,15 @@ export const SERIAL_SUPPORTED = typeof navigator !== 'undefined' && 'serial' in 
 const COM_SETTING_KEYS = ['baudRate', 'dataBits', 'parity', 'stopBits']
 const GpsFeedContext = createContext(null)
 
+export const BUSY_TEXT_EN =
+  'This port is busy. Unplug the USB cable, plug it back in, then press Connect again. If it still fails, press Forget port, then Add Port and choose the device again.'
+export const BUSY_TEXT_AR =
+  'المنفذ مشغول. افصل كابل USB ثم أعد توصيله، واضغط Connect مرة أخرى. إذا استمرت المشكلة، اضغط Forget port ثم Add Port واختر الجهاز من جديد.'
+export const FORGET_UNSUPPORTED_TEXT = 'This browser cannot forget ports. Update Edge, then try again.'
+
+// The browser reports a port that another program or page still holds as a NetworkError (or InvalidStateError).
+const isBusyOpenError = (err) => err?.name === 'NetworkError' || err?.name === 'InvalidStateError'
+
 function pickKeys(source, keys) {
   return Object.fromEntries(keys.filter((key) => source[key] !== undefined).map((key) => [key, source[key]]))
 }
@@ -32,6 +41,8 @@ export function GpsFeedProvider({ children }) {
   const portRef = useRef(null)
   const readerRef = useRef(null)
   const pipeRef = useRef(null)
+  // The error from the last failed open, so the page can tell a busy port from other failures.
+  const openErrorRef = useRef(null)
   // Newest GPS state. The Server Exit section reads it between renders.
   const latestRef = useRef(INITIAL_GPS_STATE)
   // The saved port values from the settings file, once loaded. Used once, on start.
@@ -124,6 +135,7 @@ export function GpsFeedProvider({ children }) {
   // Opens a port with the saved settings and starts reading it. Returns true when it opened.
   const openPort = async (port) => {
     if (!port || portRef.current) return false
+    openErrorRef.current = null
     try {
       await port.open({
         baudRate: settings.baudRate,
@@ -131,7 +143,8 @@ export function GpsFeedProvider({ children }) {
         parity: settings.parity,
         stopBits: settings.stopBits,
       })
-    } catch {
+    } catch (err) {
+      openErrorRef.current = err
       return false
     }
     portRef.current = port
@@ -144,17 +157,51 @@ export function GpsFeedProvider({ children }) {
     return true
   }
 
+  // The notice for a failed open: the bilingual busy message when the port is held, otherwise the general one.
+  const openFailedNotice = (fallbackText) =>
+    isBusyOpenError(openErrorRef.current)
+      ? { type: 'error', text: BUSY_TEXT_EN, textAr: BUSY_TEXT_AR, busy: true }
+      : { type: 'error', text: fallbackText }
+
   const connect = async () => {
     if (!selectedPort || portRef.current) return
     setNotice(null)
     const opened = await openPort(selectedPort)
     if (!opened) {
-      setNotice({
-        type: 'error',
-        text: 'Could not open this port. Close other programs that may use it, then try again.',
-      })
+      setNotice(
+        openFailedNotice('Could not open this port. Close other programs that may use it, then try again.'),
+      )
     }
   }
+
+  // Unpairs the selected port from this browser, then rescans the list. Not used while connected.
+  const forgetPort = useCallback(async () => {
+    const port = selectedPort
+    if (!port || portRef.current) return
+    setNotice(null)
+    if (typeof port.forget !== 'function') {
+      setNotice({ type: 'warning', text: FORGET_UNSUPPORTED_TEXT })
+      return
+    }
+    try {
+      await port.forget()
+    } catch {
+      setNotice({ type: 'error', text: 'Could not forget this port. Unplug the USB cable, plug it back in, then try again.' })
+      return
+    }
+    setSelectedPort(null)
+    await scanPorts()
+    setNotice({ type: 'info', text: 'Port forgotten. Press Add Port and choose the device again.' })
+  }, [selectedPort, scanPorts])
+
+  // Closes the port this page holds. Runs on page hide, on reload and on unmount. It never throws.
+  const releasePort = useCallback(() => {
+    const port = portRef.current
+    if (!port) return
+    portRef.current = null
+    setLink('disconnected')
+    teardown(port).catch(() => {})
+  }, [teardown])
 
   const disconnect = useCallback(async () => {
     const port = portRef.current
@@ -226,7 +273,7 @@ export function GpsFeedProvider({ children }) {
         setNotice(null)
         setAutoConnected(true)
       } else {
-        setNotice({ type: 'error', text: result.text })
+        setNotice(openFailedNotice(result.text))
       }
     })
     // openPort is recreated each render. This effect runs once, on the render where the list and settings are ready.
@@ -258,12 +305,16 @@ export function GpsFeedProvider({ children }) {
     }
   }, [scanPorts, lostPort])
 
-  useEffect(
-    () => () => {
-      if (portRef.current) disconnect()
-    },
-    [disconnect],
-  )
+  // Releases the port when the page is hidden, reloaded or closed, and when the provider unmounts.
+  useEffect(() => {
+    window.addEventListener('pagehide', releasePort)
+    window.addEventListener('beforeunload', releasePort)
+    return () => {
+      window.removeEventListener('pagehide', releasePort)
+      window.removeEventListener('beforeunload', releasePort)
+      releasePort()
+    }
+  }, [releasePort])
 
   const value = useMemo(
     () => ({
@@ -285,12 +336,13 @@ export function GpsFeedProvider({ children }) {
       setNotice,
       scanPorts,
       addPort,
+      forgetPort,
       connect,
       disconnect,
     }),
     // connect and addPort are recreated each render but only read state that is listed here.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [ports, selectedPort, scanning, link, autoConnected, connectedLabel, settings, lines, gps, notice, scanPorts, disconnect, updateSettings, choosePort],
+    [ports, selectedPort, scanning, link, autoConnected, connectedLabel, settings, lines, gps, notice, scanPorts, forgetPort, disconnect, updateSettings, choosePort],
   )
 
   return <GpsFeedContext.Provider value={value}>{children}</GpsFeedContext.Provider>

@@ -42,6 +42,7 @@ export default function ComPortSettings() {
     notice,
     scanPorts,
     addPort,
+    forgetPort,
     connect,
     disconnect,
   } = useGpsFeed()
@@ -96,7 +97,23 @@ export default function ComPortSettings() {
               <Notice type="warning">No Ports Found - Check Cable</Notice>
             )}
 
-            {notice && <Notice type={notice.type}>{notice.text}</Notice>}
+            {notice && (
+              <Notice type={notice.type}>
+                <span className="block">{notice.text}</span>
+                {notice.textAr && (
+                  <span dir="rtl" lang="ar" className="mt-2 block text-right text-base leading-7">
+                    {notice.textAr}
+                  </span>
+                )}
+                {notice.busy && (
+                  <span className="mt-3 flex flex-wrap gap-2">
+                    <Button onClick={forgetPort} disabled={!SERIAL_SUPPORTED || connected}>
+                      Forget port
+                    </Button>
+                  </span>
+                )}
+              </Notice>
+            )}
 
             <SelectField
               id="com-port"
@@ -118,6 +135,9 @@ export default function ComPortSettings() {
               </Button>
               <Button onClick={addPort} disabled={!SERIAL_SUPPORTED || connected}>
                 Add Port
+              </Button>
+              <Button onClick={forgetPort} disabled={!SERIAL_SUPPORTED || !selectedPort || connected || scanning}>
+                Forget port
               </Button>
             </div>
           </div>

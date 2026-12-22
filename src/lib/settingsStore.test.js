@@ -85,3 +85,25 @@ describe('saved settings file', () => {
     expect(loadSettings(file)).toEqual({})
   })
 })
+
+describe('T51 settings keys', () => {
+  it('keeps a valid Device ID, T51 constants and the line ending choice', () => {
+    expect(cleanSettings({ format: 't51', deviceId: '30657646', t51TimeField: '090004', t51Flag: 'EE', t51Newline: false })).toEqual({
+      format: 't51',
+      deviceId: '30657646',
+      t51TimeField: '090004',
+      t51Flag: 'EE',
+      t51Newline: false,
+    })
+  })
+
+  it('drops a Device ID with letters or more than 16 digits', () => {
+    expect(cleanSettings({ deviceId: '12a4' })).toEqual({})
+    expect(cleanSettings({ deviceId: '12345678901234567' })).toEqual({})
+  })
+
+  it('drops a T51 time field that is not 6 digits, and a flag that is not short capitals', () => {
+    expect(cleanSettings({ t51TimeField: '0900' })).toEqual({})
+    expect(cleanSettings({ t51Flag: 'ee!' })).toEqual({})
+  })
+})

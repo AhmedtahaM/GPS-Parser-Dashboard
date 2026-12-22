@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import {
+  terminatorFor,
   BRIDGE_DOWN_TEXT,
   STATUS_BRIDGE_DOWN,
   buildJsonPacket,
   buildPacket,
+  FORMAT_OPTIONS,
   retryDelayMs,
   shouldRetry,
   statusForBridgeState,
@@ -61,6 +63,27 @@ describe('buildPacket', () => {
 
   it('uses the JSON packet in JSON format', () => {
     expect(buildPacket('json', FIX, 'ignored')).toBe(buildJsonPacket(FIX))
+  })
+})
+
+describe('T51 packet and line ending', () => {
+  const T51_FIX = { time: '09:00:04', latitude: 31.1845, longitude: 29.8676, heading: 36.49, speedKmh: 12 }
+  const OPTS = { deviceId: '30657646', now: new Date(Date.UTC(2026, 11, 17, 9, 0, 10)) }
+
+  it('builds the T51 record from the fix', () => {
+    expect(buildPacket('t51', T51_FIX, '', OPTS)).toBe('T51^PDSUP130657646' + '31.1845N' + '29.8676E' + '36.49' + '090004' + '171226' + 'EE' + '20261217090010')
+  })
+
+  it('gives no newline for T51 unless the setting is on, and a newline for JSON and NMEA', () => {
+    expect(terminatorFor('t51')).toBe('')
+    expect(terminatorFor('t51', false)).toBe('')
+    expect(terminatorFor('t51', true)).toBe('\n')
+    expect(terminatorFor('json')).toBe('\n')
+    expect(terminatorFor('nmea', false)).toBe('\n')
+  })
+
+  it('offers T51 as a send format', () => {
+    expect(FORMAT_OPTIONS.map((o) => o.value)).toContain('t51')
   })
 })
 

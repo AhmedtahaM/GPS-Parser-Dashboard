@@ -55,6 +55,45 @@ Open PowerShell in the `bridge` folder, then run these two steps:
 1. `npm.cmd install`
 2. `node bridge.js`
 
+## Server Exit with T51 (Windows)
+
+1. Open PowerShell in the `bridge` folder, run `npm.cmd install`, then `node bridge.js`. Leave it open.
+2. In another PowerShell window, run `npm run dev`, then open http://localhost:5173 in the browser.
+3. In **Server Exit**, enter the server IP and port, choose Protocol TCP, Send Format **T51**, and the **Device ID** (digits only, 4 to 16 digits; the sample uses 8). Press **Start Forwarding to Server**.
+
+Use **Test connection** first to check the server is reachable. It sends nothing.
+
+### T51 packet layout
+
+The sample packet holds five records. The dashboard sends one packet per send interval for the single device, so each packet is the header plus one record:
+
+```
+T51^PDSUP1 | 30657646 | 31.1845N | 29.8676E | 36.49 | 090004 | 171226 | EE | 20261217090010
+```
+
+| Part | Value sent | Notes |
+| --- | --- | --- |
+| Header | `T51^PDSUP1` | `T51^PDSUP` plus the number of records in the packet (this dashboard sends one record, so 1; the sample with 5 records has PDSUP5, with 2 records PDSUP2) |
+| Device ID | digits as entered | Setting in the Server Exit panel |
+| Latitude | 2 digits, 4 decimals, N or S | From the live fix |
+| Longitude | 2 digits, 4 decimals, E or W | From the live fix |
+| Heading | degrees 0 to 360, 2 decimals, not padded | Guess, see below |
+| Time | HHMMSS | Guess: GPS fix time (UTC), see below |
+| Date | DDMMYY | UTC date |
+| Flag | `EE` | Setting `t51Flag`, sample value kept |
+| Sent time | YYYYMMDDHHMMSS | UTC, when the packet was built |
+
+Decisions and guesses from the sample:
+
+- **Heading (guess).** The sample has one variable number per record (36.49, 214.74, 211.12, 36.33, 213.04). These values are in the 0 to 360 range and roughly follow the direction of travel between the coordinates, so they are read as heading. Speed is not in the sample, so the packet has no speed field. If the server needs speed, the layout must be confirmed first.
+- **Time field "090004".** It changes between records (090004, 090005) and sits right before the date, so it is read as the GPS fix time. Setting `t51TimeField` to a 6-digit value (for example `090004`) forces a fixed value instead. Empty means the fix time.
+- **Flag "EE".** The meaning is unknown. It is kept as the setting `t51Flag` (sample value EE).
+- **Line ending.** The bridge adds a newline after JSON and NMEA packets. For T51 it adds nothing, so the packet is sent exactly as written. Set `t51Newline` to `true` in the settings file to add one.
+
+The **Test packet** box in Server Exit shows the exact text of the next packet. With no GPS fix yet it shows the sample data.
+
+These settings live in `bridge/settings/dashboard-settings.json`: `deviceId`, `t51TimeField`, `t51Flag` and `t51Newline`. The first three are set on the page or the file; `t51Flag`, `t51TimeField` and `t51Newline` are only changed in the file.
+
 ## Connect a real device
 
 1. Plug the GPS receiver into this computer and find its port in **COM Port Settings** (Use **Add Port** if it is missing).

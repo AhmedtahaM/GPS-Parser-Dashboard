@@ -35,6 +35,10 @@ Example on Windows PowerShell:
 $env:PORT=8787; node bridge.js
 ```
 
+## Line ending after each packet
+
+The bridge adds a newline after every packet it sends, so JSON and NMEA lines arrive one per line. The dashboard passes the choice in the start message (`terminator`): `"\n"` for JSON and NMEA, and `""` for T51. T51 is therefore sent exactly as written, with no extra newline, unless the dashboard setting `t51Newline` is `true`. A start message without `terminator` gets a newline, as before.
+
 ## Safety notes
 
 - The bridge only listens on this computer (127.0.0.1). It will not start on any other address.

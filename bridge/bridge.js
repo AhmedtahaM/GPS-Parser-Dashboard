@@ -160,9 +160,14 @@ function closeLink() {
 async function startLink(ws, msg) {
   const problem = checkTarget(msg)
   if (problem) return reply(ws, { type: 'status', state: 'error', error: problem })
+  // Line ending added after each packet. Only '' (none, used for T51) or a newline; default is a newline.
+  const terminator = msg.terminator === undefined ? '\n' : msg.terminator
+  if (terminator !== '' && terminator !== '\n') {
+    return reply(ws, { type: 'status', state: 'error', error: 'Line ending must be none or a newline.' })
+  }
   closeLink()
   try {
-    const current = { sock: await connectSocket(msg.protocol, msg.host, Number(msg.port)), err: null }
+    const current = { sock: await connectSocket(msg.protocol, msg.host, Number(msg.port)), err: null, terminator }
     link = current
     current.sock.on('error', (err) => {
       current.err = err
@@ -190,8 +195,10 @@ function writeLine(ws, payload) {
     if (err) console.error(`send failed: ${err.code || 'unknown'}`)
     reply(ws, err ? { type: 'ack', ok: false, error: 'Could not send to the server.' } : { type: 'ack', ok: true })
   }
-  if (isUdp(link.sock)) link.sock.send(`${payload}\n`, done)
-  else link.sock.write(`${payload}\n`, done)
+  // The packet goes out exactly as given, plus the line ending chosen at start (none for T51 by default).
+  const text = `${payload}${link.terminator}`
+  if (isUdp(link.sock)) link.sock.send(text, done)
+  else link.sock.write(text, done)
 }
 
 async function runTest(ws, msg) {
