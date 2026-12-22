@@ -23,11 +23,13 @@ import {
   validatePort,
 } from '../lib/serverExit.js'
 import { buildT51Packet, T51_FLAG, T51_SAMPLE_FIX, T51_SAMPLE_NOW, validateDeviceId } from '../lib/t51.js'
+import { ASSET_ID_DEFAULT, buildCamcoPacket, bytesToHex, validateAssetId } from '../lib/camco.js'
 import { loadSavedSettings, saveSettingsPatch, SAVE_FAILED_TEXT } from '../lib/settingsApi.js'
 
 const NO_PORT_TEXT = 'No GPS data - Please scan and select a port'
-const FORMAT_LABEL = { json: 'JSON', nmea: 'NMEA', t51: 'T51' }
+const FORMAT_LABEL = { json: 'JSON', nmea: 'NMEA', t51: 'T51', camco: 'CAMCO gps-pose' }
 const NO_DEVICE_PREVIEW = 'Enter a Device ID (4 to 16 digits) to see the packet.'
+const NO_ASSET_PREVIEW = 'Enter an Asset ID to see the packet.'
 const SERVER_HINT = {
   'Connection Refused': 'The server refused the connection. Check the IP address and port.',
   [STATUS_UNREACHABLE]: 'The server could not be reached. Check the IP address, the port and the network.',
@@ -46,6 +48,8 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
   const [format, setFormat] = useState('json')
   const [intervalSec, setIntervalSec] = useState('1')
   const [deviceId, setDeviceId] = useState('')
+  // CAMCO gps-pose: the Asset ID, kept apart from the T51 Device ID.
+  const [assetId, setAssetId] = useState(ASSET_ID_DEFAULT)
   // T51 constants: set in the settings file only (no field on this page). Empty time field means the fix time.
   const [t51TimeField, setT51TimeField] = useState('')
   const [t51Flag, setT51Flag] = useState(T51_FLAG)
@@ -73,6 +77,8 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
   const queueRef = useRef([])
   const lastSeqRef = useRef(-1)
   const rowIdRef = useRef(0)
+  // CAMCO listening: true while the hub is connected to the bridge.
+  const hubRef = useRef(false)
   // { args, live } while forwarding is wanted: args are the start message fields, live is set once connected.
   const sessionRef = useRef(null)
   const retryTimerRef = useRef(null)
@@ -145,6 +151,37 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
     setRows((prev) => [row, ...prev].slice(0, LOG_LIMIT))
   }
 
+  // Bytes the server sent back (CAMCO only): shown in the log as hex.
+  const onRx = (msg) => {
+    if (typeof msg.hex !== 'string') return
+    rowIdRef.current += 1
+    const row = {
+      id: rowIdRef.current,
+      time: timestamp(),
+      lat: '-',
+      lng: '-',
+      format: `Received (hex): ${msg.hex.replace(/(..)/g, '$1 ').trim()}`,
+      ok: true,
+      received: true,
+    }
+    setRows((prev) => [row, ...prev].slice(0, LOG_LIMIT))
+  }
+
+  // CAMCO listening mode: the hub connected or dropped. Shown in the log and the status line.
+  const onHub = (msg) => {
+    const connectedNow = msg.event === 'connected'
+    const text = connectedNow
+      ? `Hub connected from ${msg.ip}`
+      : `Hub disconnected (${msg.reason || 'unknown reason'}). Listening again.`
+    hubRef.current = connectedNow
+    if (forwardingRef.current) {
+      setStatus(connectedNow ? `Hub connected (${msg.ip}), sending` : `Listening on port ${targetRef.current}, waiting for the hub`)
+    }
+    rowIdRef.current += 1
+    const row = { id: rowIdRef.current, time: timestamp(), lat: '-', lng: '-', format: text, ok: connectedNow, received: true, note: 'Info' }
+    setRows((prev) => [row, ...prev].slice(0, LOG_LIMIT))
+  }
+
   const onStatus = (msg) => {
     if (msg.state === 'stopped') {
       giveUp()
@@ -155,8 +192,23 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
     pendingRef.current = null
     setPending(null)
     if (kind === 'test') {
-      setTestNote({ type: msg.state === 'connected' ? 'info' : 'error', text: testResultText(msg.state) })
-      if (msg.state !== 'connected') setStatus(statusForBridgeState(msg.state))
+      const good = msg.state === 'connected' || msg.state === 'portfree'
+      setTestNote({ type: good ? 'info' : 'error', text: testResultText(msg.state) })
+      if (!good) setStatus(statusForBridgeState(msg.state))
+      return
+    }
+    if (msg.state === 'listening') {
+      // CAMCO: the bridge now waits for the hub on the port.
+      if (kind !== 'start') return
+      if (sessionRef.current) sessionRef.current.live = true
+      attemptRef.current = 0
+      hubRef.current = false
+      setReconnecting(false)
+      forwardingRef.current = true
+      setForwarding(true)
+      setStatus(`Listening on port ${targetRef.current}, waiting for the hub`)
+      setShownTarget(`hub (port ${targetRef.current})`)
+      setDetail(null)
       return
     }
     if (msg.state === 'connected') {
@@ -189,6 +241,8 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
       return
     }
     if (msg?.type === 'ack') onAck(msg)
+    if (msg?.type === 'rx') onRx(msg)
+    if (msg?.type === 'hub') onHub(msg)
     if (msg?.type === 'status') onStatus(msg)
   }
 
@@ -239,10 +293,13 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
 
   // forStart also checks the Device ID, which only T51 needs. Test connection does not.
   const checkInputs = (forStart = false) => {
-    const h = validateHost(host)
+    // CAMCO listens on the port: the Server IP is not used.
+    const h = format === 'camco' ? { ok: true, value: '' } : validateHost(host)
     const p = validatePort(port)
     const b = validateBridgeUrl(bridgeUrl)
-    const d = forStart && format === 't51' ? validateDeviceId(deviceId) : { ok: true }
+    let d = { ok: true }
+    if (forStart && format === 't51') d = validateDeviceId(deviceId)
+    if (forStart && format === 'camco') d = validateAssetId(assetId)
     setErrors({
       host: h.ok ? null : h.error,
       port: p.ok ? null : p.error,
@@ -267,6 +324,8 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
       protocol,
       format,
       terminator: terminatorFor(format, t51Newline),
+      binary: format === 'camco',
+      listen: format === 'camco',
     }
     sessionRef.current = { args, live: false }
     attemptRef.current = 0
@@ -282,7 +341,7 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
     try {
       const ws = await openBridge()
       if (sessionRef.current !== session) return // stopped while opening
-      targetRef.current = `${args.host}:${args.port}`
+      targetRef.current = args.listen ? `${args.port}` : `${args.host}:${args.port}`
       pendingRef.current = 'start'
       setPending('start')
       lastSeqRef.current = -1
@@ -294,9 +353,15 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
           protocol: args.protocol,
           format: args.format,
           terminator: args.terminator,
+          binary: args.binary,
+          listen: args.listen,
         }),
       )
-      setStatus(`${attemptRef.current > 0 ? 'Reconnecting' : 'Connecting'} to ${targetRef.current}...`)
+      setStatus(
+        args.listen
+          ? `Opening port ${targetRef.current}...`
+          : `${attemptRef.current > 0 ? 'Reconnecting' : 'Connecting'} to ${targetRef.current}...`,
+      )
     } catch {
       if (sessionRef.current !== session) return
       if (retryOrGiveUp()) setDetail({ type: 'warning', text: CONNECTION_LOST_TEXT })
@@ -323,7 +388,7 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
       const ws = await openBridge()
       pendingRef.current = 'test'
       setPending('test')
-      ws.send(JSON.stringify({ type: 'test', host: target.host, port: target.port, protocol }))
+      ws.send(JSON.stringify({ type: 'test', host: target.host, port: target.port, protocol, listen: format === 'camco' }))
     } catch {
       setTestNote(null)
       onBridgeDown()
@@ -344,6 +409,7 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
           format: setFormat,
           intervalSec: setIntervalSec,
           deviceId: setDeviceId,
+          assetId: setAssetId,
           t51TimeField: setT51TimeField,
           t51Flag: setT51Flag,
           t51Newline: setT51Newline,
@@ -383,7 +449,18 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
       const ws = socketRef.current
       const { fix } = latest
       if (!latest.validGga || fix.latitude === null || fix.longitude === null) return
-      const payload = buildPacket(format, fix, latest.validGga, { deviceId, timeField: t51TimeField, flag: t51Flag })
+      // CAMCO listening: nothing is sent until the hub is connected.
+      if (format === 'camco' && !hubRef.current) return
+      // CAMCO is binary: sent to the bridge as hex, flagged binary. The other formats stay text.
+      let payload
+      let binary = null
+      if (format === 'camco') {
+        const bytes = buildCamcoPacket(fix, assetId)
+        payload = bytes ? bytesToHex(bytes) : null
+        binary = { encoding: 'hex', binary: true }
+      } else {
+        payload = buildPacket(format, fix, latest.validGga, { deviceId, timeField: t51TimeField, flag: t51Flag })
+      }
       if (!payload || !ws || ws.readyState !== WebSocket.OPEN) return
       lastSeqRef.current = latest.seq
       queueRef.current.push({
@@ -392,29 +469,36 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
         lng: fix.longitude.toFixed(6),
         format: FORMAT_LABEL[format],
       })
-      ws.send(JSON.stringify({ type: 'data', payload }))
+      ws.send(JSON.stringify({ type: 'data', payload, ...binary }))
     }, Number(intervalSec) * 1000)
     return () => window.clearInterval(timer)
-  }, [forwarding, intervalSec, format, latestRef, deviceId, t51TimeField, t51Flag])
+  }, [forwarding, intervalSec, format, latestRef, deviceId, assetId, t51TimeField, t51Flag])
 
-  // Test packet preview for T51: the live fix when there is one, otherwise the sample data from the sample packet.
+  // Test packet preview for T51 and CAMCO: the live fix when there is one, otherwise the sample data.
+  // CAMCO shows the final packet as hex.
   useEffect(() => {
-    if (format !== 't51') return undefined
+    if (format !== 't51' && format !== 'camco') return undefined
     const build = () => {
       const latest = latestRef.current
       const live = Boolean(latest && latest.validGga && latest.fix && latest.fix.latitude !== null)
-      const text = buildT51Packet(live ? latest.fix : T51_SAMPLE_FIX, {
-        deviceId,
-        timeField: t51TimeField,
-        flag: t51Flag,
-        now: live ? undefined : T51_SAMPLE_NOW,
-      })
+      let text
+      if (format === 'camco') {
+        const bytes = buildCamcoPacket(live ? latest.fix : T51_SAMPLE_FIX, assetId)
+        text = bytes ? bytesToHex(bytes, ' ') : null
+      } else {
+        text = buildT51Packet(live ? latest.fix : T51_SAMPLE_FIX, {
+          deviceId,
+          timeField: t51TimeField,
+          flag: t51Flag,
+          now: live ? undefined : T51_SAMPLE_NOW,
+        })
+      }
       setPreview({ text: text ?? '', note: live ? 'Built from the live GPS fix.' : 'Sample data, no GPS fix yet.' })
     }
     build()
     const timer = window.setInterval(build, 1000)
     return () => window.clearInterval(timer)
-  }, [format, deviceId, t51TimeField, t51Flag, latestRef])
+  }, [format, deviceId, assetId, t51TimeField, t51Flag, latestRef])
 
   // Leaving the page closes the bridge link, which stops forwarding.
   useEffect(
@@ -460,7 +544,7 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
           <TextField
             id="server-ip"
             label="Server IP"
-            placeholder="Enter Server IP"
+            placeholder={format === 'camco' ? 'Not used in CAMCO mode' : 'Enter Server IP'}
             value={host}
             onChange={(e) => {
               setHost(e.target.value)
@@ -484,10 +568,17 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
           />
           <TextField
             id="device-id"
-            label="Device ID"
-            placeholder="Enter Device ID (digits)"
-            value={deviceId}
+            label={format === 'camco' ? 'Asset ID' : 'Device ID'}
+            placeholder={format === 'camco' ? 'Enter Asset ID (for example itv008)' : 'Enter Device ID (digits)'}
+            value={format === 'camco' ? assetId : deviceId}
             onChange={(e) => {
+              if (format === 'camco') {
+                // Asset ID takes text such as itv13 or pc-gnss.
+                const text = e.target.value.slice(0, 32)
+                setAssetId(text)
+                saveField({ assetId: text })
+                return
+              }
               // Digits only, at most 16. Other text is removed as it is typed.
               const digits = e.target.value.replace(/\D/g, '').slice(0, 16)
               setDeviceId(digits)
@@ -495,7 +586,7 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
             }}
             disabled={busy}
             error={errors.device}
-            inputMode="numeric"
+            inputMode={format === 'camco' ? 'text' : 'numeric'}
           />
         </div>
 
@@ -547,14 +638,17 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
           error={errors.bridge}
         />
 
-        {format === 't51' && (
+        {(format === 't51' || format === 'camco') && (
           <div className="rounded-md border border-slate-200 px-4 py-3">
             <h4 className="text-sm font-semibold text-slate-900">Test packet</h4>
             <p className="mt-1 text-xs text-slate-500">{preview.text ? preview.note : ''}</p>
             <p className="mt-2 break-all rounded bg-slate-50 px-3 py-2 font-mono text-xs text-slate-800" data-testid="t51-preview">
-              {preview.text || NO_DEVICE_PREVIEW}
+              {preview.text || (format === 'camco' ? NO_ASSET_PREVIEW : NO_DEVICE_PREVIEW)}
             </p>
-            {preview.text && (
+            {preview.text && format === 'camco' && (
+              <p className="mt-1 text-xs text-slate-500">Binary COBS, ends with 00</p>
+            )}
+            {preview.text && format === 't51' && (
               <p className="mt-1 text-xs text-slate-500">
                 {t51Newline ? 'A newline is added after each packet.' : 'No newline is added after the packet.'}
               </p>
@@ -616,7 +710,7 @@ export default function ServerExitSettings({ selectedPort, connected, autoConnec
                       <td className="px-3 py-2 font-mono text-xs">{row.lng}</td>
                       <td className="px-3 py-2 text-xs">{row.format}</td>
                       <td className={`px-3 py-2 text-xs font-medium ${row.ok ? 'text-emerald-700' : 'text-rose-700'}`}>
-                        {row.ok ? 'Success' : 'Failed'}
+                        {row.note ? row.note : row.received ? 'Received' : row.ok ? 'Success' : 'Failed'}
                       </td>
                     </tr>
                   ))
