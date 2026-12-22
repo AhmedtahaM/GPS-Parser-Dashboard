@@ -14,6 +14,7 @@ export const FORMAT_OPTIONS = [
   { value: 'json', label: 'JSON' },
   { value: 'nmea', label: 'NMEA' },
   { value: 't51', label: 'T51' },
+  { value: 'camco', label: 'CAMCO gps-pose' },
 ]
 export const INTERVAL_OPTIONS = [
   { value: '1', label: '1 sec' },
@@ -25,6 +26,7 @@ export const STATUS_NOT_FORWARDING = 'Not Forwarding'
 export const STATUS_UNREACHABLE = 'Server Unreachable'
 export const STATUS_REFUSED = 'Connection Refused'
 export const STATUS_BRIDGE_DOWN = 'Bridge Not Running'
+export const STATUS_PORT_IN_USE = 'Port Already In Use'
 export const BRIDGE_DOWN_TEXT = 'Bridge not running. Start the bridge on this computer first, then press Test connection.'
 export const BUSY_TEXT = 'Another dashboard page is already connected to the bridge. Close it, then try again.'
 export const CONNECTION_LOST_TEXT = 'Connection lost. The dashboard will reconnect by itself. Press Stop Forwarding to cancel.'
@@ -35,6 +37,8 @@ const TEST_RESULT_TEXT = {
   refused: 'Refused. The server turned the connection down. Check the IP address and port.',
   unreachable: 'Unreachable or timed out. The server did not answer. Check the IP address, the port and the network.',
   error: 'Connection error. Check the IP address and port, then test again.',
+  portfree: 'Port is free. This computer can listen here for the hub. Nothing was sent.',
+  inuse: 'This port is already in use on this computer. Close the program using it, or change the Server Port.',
 }
 
 const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
@@ -92,6 +96,7 @@ export function statusForBridgeState(state) {
   if (state === 'connected') return null
   if (state === 'stopped') return STATUS_NOT_FORWARDING
   if (state === 'refused') return STATUS_REFUSED
+  if (state === 'inuse') return STATUS_PORT_IN_USE
   return STATUS_UNREACHABLE
 }
 
@@ -126,5 +131,7 @@ export function buildPacket(format, fix, ggaLine, t51Opts = {}) {
 // T51 gets none unless the t51Newline setting is on. The bridge accepts only '' or '\n'.
 export function terminatorFor(format, t51Newline = false) {
   if (format === 't51') return t51Newline === true ? '\n' : ''
+  // CAMCO is binary: the bridge adds no line ending to it.
+  if (format === 'camco') return ''
   return '\n'
 }
