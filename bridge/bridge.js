@@ -12,6 +12,7 @@ const EXTRA_ORIGINS = (process.env.ALLOWED_ORIGINS || '').split(',').filter(Bool
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/
 const TIMEOUT_MS = 5000
 const MAX_PAYLOAD = 8192
+const RX_LIMIT = 1024
 const UNREACHABLE = ['EHOSTUNREACH', 'ENETUNREACH', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN']
 const TEXT = {
   connected: 'Connected.',
@@ -19,6 +20,8 @@ const TEXT = {
   unreachable: 'Server unreachable.',
   error: 'Connection error.',
   stopped: 'Stopped.',
+  portfree: 'Port is free.',
+  inuse: 'This port is already in use on this computer. Close the program using it, or change the Server Port.',
 }
 
 if (!LOCAL_HOSTS.includes(HOST)) {
@@ -154,10 +157,76 @@ function closeLink() {
   if (!link) return
   const old = link
   link = null
-  closeSock(old.sock)
+  if (old.server) {
+    // Listening mode: close the listener and the hub connection.
+    try {
+      old.server.close()
+    } catch {
+      // already closed
+    }
+  }
+  if (old.sock) closeSock(old.sock)
+}
+
+// Why a hub connection ended, in plain words.
+function dropReason(hadError, err) {
+  if (err) return `error ${err.code || 'unknown'}`
+  return hadError ? 'connection error' : 'closed by the hub'
+}
+
+// CAMCO listening mode: the hub connects to us. A TCP server is opened on the port; the first bytes
+// the hub sends and every later byte are passed to the dashboard as hex.
+function startListening(ws, msg) {
+  const port = Number(msg.port)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return reply(ws, { type: 'status', state: 'error', error: 'Port must be 1 to 65535.' })
+  }
+  if (msg.protocol !== 'TCP') {
+    return reply(ws, { type: 'status', state: 'error', error: 'CAMCO listens on TCP. Set Protocol to TCP.' })
+  }
+  closeLink()
+  const current = { server: null, sock: null, err: null, terminator: '', binary: true, listen: true }
+  const srv = net.createServer((sock) => {
+    // One hub at a time: a new connection replaces the old one.
+    if (current.sock) closeSock(current.sock)
+    current.sock = sock
+    const ip = String(sock.remoteAddress || 'unknown').replace(/^::ffff:/, '')
+    console.log(`${new Date().toISOString()} hub connected: ${ip}`)
+    reply(ws, { type: 'hub', event: 'connected', ip })
+    sock.on('data', (buf) => reply(ws, { type: 'rx', hex: Buffer.from(buf).subarray(0, RX_LIMIT).toString('hex') }))
+    let sockErr = null
+    sock.on('error', (err) => {
+      sockErr = err
+    })
+    sock.once('close', (hadError) => {
+      if (current.sock === sock) current.sock = null
+      const reason = dropReason(hadError, sockErr)
+      console.log(`${new Date().toISOString()} hub disconnected: ${reason}`)
+      reply(ws, { type: 'hub', event: 'disconnected', ip, reason })
+    })
+  })
+  current.server = srv
+  srv.on('error', (err) => {
+    console.error(`listen error: ${err.code || 'unknown'}`)
+    if (link === current) link = null
+    try {
+      srv.close()
+    } catch {
+      // not listening
+    }
+    if (current.sock) closeSock(current.sock)
+    report(ws, err.code === 'EADDRINUSE' ? 'inuse' : 'error')
+  })
+  link = current
+  srv.listen(port, '0.0.0.0', () => {
+    if (link !== current) return
+    console.log(`${new Date().toISOString()} listening on port ${port}`)
+    reply(ws, { type: 'status', state: 'listening', port })
+  })
 }
 
 async function startLink(ws, msg) {
+  if (msg.listen === true) return startListening(ws, msg)
   const problem = checkTarget(msg)
   if (problem) return reply(ws, { type: 'status', state: 'error', error: problem })
   // Line ending added after each packet. Only '' (none, used for T51) or a newline; default is a newline.
@@ -167,8 +236,14 @@ async function startLink(ws, msg) {
   }
   closeLink()
   try {
-    const current = { sock: await connectSocket(msg.protocol, msg.host, Number(msg.port)), err: null, terminator }
+    const binary = msg.binary === true
+    const current = { sock: await connectSocket(msg.protocol, msg.host, Number(msg.port)), err: null, terminator, binary }
     link = current
+    // Binary mode (CAMCO): bytes the server sends back are passed to the dashboard as hex.
+    if (binary) {
+      const onRx = (buf) => reply(ws, { type: 'rx', hex: Buffer.from(buf).subarray(0, RX_LIMIT).toString('hex') })
+      current.sock.on(isUdp(current.sock) ? 'message' : 'data', onRx)
+    }
     current.sock.on('error', (err) => {
       current.err = err
       console.error(`link error: ${err.code || 'unknown'}`)
@@ -186,22 +261,55 @@ async function startLink(ws, msg) {
   }
 }
 
+function sendDone(ws) {
+  return (err) => {
+    if (err) console.error(`send failed: ${err.code || 'unknown'}`)
+    reply(ws, err ? { type: 'ack', ok: false, error: 'Could not send to the server.' } : { type: 'ack', ok: true })
+  }
+}
+
 function writeLine(ws, payload) {
   if (!link) return reply(ws, { type: 'ack', ok: false, error: 'Not forwarding. Start first.' })
   if (typeof payload !== 'string' || payload.length > MAX_PAYLOAD) {
     return reply(ws, { type: 'ack', ok: false, error: 'Payload is not valid text.' })
   }
-  const done = (err) => {
-    if (err) console.error(`send failed: ${err.code || 'unknown'}`)
-    reply(ws, err ? { type: 'ack', ok: false, error: 'Could not send to the server.' } : { type: 'ack', ok: true })
-  }
   // The packet goes out exactly as given, plus the line ending chosen at start (none for T51 by default).
   const text = `${payload}${link.terminator}`
-  if (isUdp(link.sock)) link.sock.send(text, done)
-  else link.sock.write(text, done)
+  if (isUdp(link.sock)) link.sock.send(text, sendDone(ws))
+  else link.sock.write(text, sendDone(ws))
+}
+
+// Binary packet (CAMCO): the payload arrives as hex or base64 and is written as raw bytes.
+// No text encoding and no line ending are added.
+function writeBinary(ws, msg) {
+  if (!link) return reply(ws, { type: 'ack', ok: false, error: 'Not forwarding. Start first.' })
+  if (link.listen && !link.sock) return reply(ws, { type: 'ack', ok: false, error: 'Waiting for the hub to connect.' })
+  const { payload, encoding } = msg
+  const valid =
+    typeof payload === 'string' &&
+    payload.length > 0 &&
+    payload.length <= MAX_PAYLOAD &&
+    ((encoding === 'hex' && /^([0-9a-fA-F]{2})+$/.test(payload)) ||
+      (encoding === 'base64' && payload.length % 4 === 0 && /^[A-Za-z0-9+/]+={0,2}$/.test(payload)))
+  if (!valid) return reply(ws, { type: 'ack', ok: false, error: 'Payload is not valid binary.' })
+  const bytes = Buffer.from(payload, encoding)
+  if (isUdp(link.sock)) link.sock.send(bytes, sendDone(ws))
+  else link.sock.write(bytes, sendDone(ws))
+}
+
+// CAMCO test: this computer waits for the hub, so the test only checks that the port can be opened.
+function testListen(ws, msg) {
+  const port = Number(msg.port)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return reply(ws, { type: 'status', state: 'error', error: 'Port must be 1 to 65535.' })
+  }
+  const probe = net.createServer()
+  probe.once('error', (err) => report(ws, err.code === 'EADDRINUSE' ? 'inuse' : 'error'))
+  probe.listen(port, '0.0.0.0', () => probe.close(() => report(ws, 'portfree')))
 }
 
 async function runTest(ws, msg) {
+  if (msg.listen === true) return testListen(ws, msg)
   const problem = checkTarget(msg)
   if (problem) return reply(ws, { type: 'status', state: 'error', error: problem })
   try {
@@ -222,7 +330,7 @@ async function handle(ws, raw) {
   }
   if (!msg || typeof msg !== 'object') return reply(ws, { type: 'ack', ok: false, error: 'Message is not JSON.' })
   if (msg.type === 'start') return startLink(ws, msg)
-  if (msg.type === 'data') return writeLine(ws, msg.payload)
+  if (msg.type === 'data') return msg.binary === true ? writeBinary(ws, msg) : writeLine(ws, msg.payload)
   if (msg.type === 'stop') {
     closeLink()
     return report(ws, 'stopped')

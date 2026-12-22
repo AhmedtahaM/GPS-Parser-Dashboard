@@ -19,9 +19,11 @@ const RULES = {
   host: (v) => typeof v === 'string' && v.length <= 253,
   port: (v) => typeof v === 'string' && /^\d{0,5}$/.test(v),
   protocol: (v) => ['TCP', 'UDP'].includes(v),
-  format: (v) => ['json', 'nmea', 't51'].includes(v),
+  format: (v) => ['json', 'nmea', 't51', 'camco'].includes(v),
   // Device ID for the T51 packet: digits only, 4 to 16 digits (empty while not set).
   deviceId: (v) => typeof v === 'string' && /^(\d{4,16})?$/.test(v),
+  // Asset ID for the CAMCO gps-pose packet: letters, digits, dot, dash or underscore (empty while not set).
+  assetId: (v) => typeof v === 'string' && /^[A-Za-z0-9._-]{0,32}$/.test(v),
   // Optional T51 constants: a 6-digit time value (empty means the live fix time), and the flag text.
   t51TimeField: (v) => typeof v === 'string' && /^(\d{6})?$/.test(v),
   t51Flag: (v) => typeof v === 'string' && /^[A-Z0-9]{0,4}$/.test(v),
