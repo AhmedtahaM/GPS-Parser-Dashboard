@@ -11,6 +11,8 @@
 //   flag    EE                             fixed flag text from settings (sample value EE)
 //   sent    20261217090010                 YYYYMMDDHHMMSS (UTC) when the packet was built
 //
+// Update 2026-12-22 (Ahmed's instruction): the fields are joined with the 0x1D separator, not stuck together.
+// This is a guess from the sample, which arrived copied through chat (invisible separators may have been lost).
 // Speed is not in the sample, so the packet has no speed slot. See the README.
 
 export const T51_HEADER_PREFIX = 'T51^PDSUP'
@@ -58,23 +60,42 @@ function fixTimeDigits(time) {
   return digits.length === 6 ? digits : null
 }
 
+// Field separator: the GS control character (0x1D). It is invisible in most views.
+export const T51_SEPARATOR = '\x1d'
+// The header is four separate fields.
+export const T51_HEADER_FIELDS = ['T51', '^PDS', 'UP', '1']
+
 // Builds one T51 packet from the live fix. Returns null when there is no position or the Device ID is bad.
-// opts: { deviceId, now (Date, default current time), timeField ('' or 6 digits), flag, header }
+// The fields are joined with the 0x1D separator, with an empty field after the date.
+// The flag is split into one field per character (EE becomes E, E).
+// opts: { deviceId, now (Date, default current time), timeField ('' or 6 digits), flag, header (one custom header field) }
 export function buildT51Packet(fix, opts = {}) {
   if (!fix || !Number.isFinite(fix.latitude) || !Number.isFinite(fix.longitude)) return null
   const id = validateDeviceId(opts.deviceId)
   if (!id.ok) return null
   const now = opts.now instanceof Date ? opts.now : new Date()
   const utc = utcParts(now)
-  const header = opts.header ?? T51_HEADER
+  const header = opts.header ? [opts.header] : T51_HEADER_FIELDS
   const flag = opts.flag ?? T51_FLAG
   const forced = /^\d{6}$/.test(opts.timeField ?? '') ? opts.timeField : null
   const time = forced ?? fixTimeDigits(fix.time) ?? utc.hhmmss
   // Course from the fix, kept in 0 to 360. No course yet gives 0.00.
   const heading = Number.isFinite(fix.heading) ? ((fix.heading % 360) + 360) % 360 : 0
-  const lat = `${formatDegrees(fix.latitude)}${fix.latitude < 0 ? 'S' : 'N'}`
-  const lng = `${formatDegrees(fix.longitude)}${fix.longitude < 0 ? 'W' : 'E'}`
-  return `${header}${id.value}${lat}${lng}${heading.toFixed(2)}${time}${utc.ddmmyy}${flag}${utc.stamp}`
+  const fields = [
+    ...header,
+    id.value,
+    formatDegrees(fix.latitude),
+    fix.latitude < 0 ? 'S' : 'N',
+    formatDegrees(fix.longitude),
+    fix.longitude < 0 ? 'W' : 'E',
+    heading.toFixed(2),
+    time,
+    utc.ddmmyy,
+    '',
+    ...String(flag).split(''),
+    utc.stamp,
+  ]
+  return fields.join(T51_SEPARATOR)
 }
 
 // Sample fix and send time from the sample packet. Used by the Test packet preview when there is no live fix.
