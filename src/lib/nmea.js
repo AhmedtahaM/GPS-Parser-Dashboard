@@ -1,14 +1,9 @@
-// Pure NMEA 0183 parser for GGA, RMC, GSA and VTG sentences.
-
 export const SUPPORTED_TYPES = ['GGA', 'RMC', 'GSA', 'VTG']
 
-// Thresholds for accepting a position. A reading that fails any of them is not shown on the map.
 export const MIN_FIX_QUALITY = 1
 export const MIN_SATELLITES = 4
 export const MAX_HDOP = 5
-// A new position that would need more speed than this, compared with the last accepted one, is a jump.
 export const MAX_SPEED_KMH = 200
-// A jump is held back until this many readings in a row report it. Then the new place is accepted.
 export const JUMP_CONFIRM_COUNT = 3
 
 const MAX_LATITUDE = 90
@@ -41,7 +36,6 @@ export const EMPTY_FIX = {
   altitude: null,
   speedKmh: null,
   heading: null,
-  // Status from the latest RMC sentence: true when A (valid), false when V (void), null before any RMC.
   rmcValid: null,
 }
 
@@ -64,8 +58,7 @@ function toFloat(text) {
   return Number.isNaN(value) ? null : value
 }
 
-// ddmm.mmmm (2 degree digits) or dddmm.mmmm (3) to signed decimal degrees.
-// Returns null for minutes outside 0 to 59.99, for values out of range, and for a hemisphere that does not match.
+// Turns ddmm.mmmm or dddmm.mmmm into signed decimal degrees, or null when the value is invalid.
 export function parseCoordinate(value, hemisphere, degreeDigits) {
   if (!value || value.length <= degreeDigits) return null
   const degrees = Number(value.slice(0, degreeDigits))
@@ -85,7 +78,7 @@ export function parseCoordinate(value, hemisphere, degreeDigits) {
   return null
 }
 
-// Distance in meters between two { latitude, longitude } points (haversine formula).
+// Distance in meters between two { latitude, longitude } points.
 export function distanceMeters(a, b) {
   const toRad = (deg) => (deg * Math.PI) / 180
   const dLat = toRad(b.latitude - a.latitude)
@@ -96,7 +89,6 @@ export function distanceMeters(a, b) {
 }
 
 // True when getting from prev to next in elapsedMs would need more than MAX_SPEED_KMH.
-// Intervals under one second count as one second, so readings stamped at the same moment cannot hide a jump.
 export function isImpossibleJump(prev, next, elapsedMs) {
   const hours = Math.max(elapsedMs / 1000, 1) / 3600
   const kmh = distanceMeters(prev, next) / 1000 / hours
@@ -118,7 +110,6 @@ export function parseTime(text) {
 function parseDate(text) {
   const match = /^(\d{2})(\d{2})(\d{2})$/.exec(text || '')
   if (!match) return null
-  // Two-digit year: 70 to 99 is 19xx, 00 to 69 is 20xx.
   const year = Number(match[3]) >= 70 ? `19${match[3]}` : `20${match[3]}`
   return `${year}-${match[2]}-${match[1]}`
 }
@@ -226,7 +217,6 @@ export function applySentence(fix, parsed) {
   const keep = (next, prev) => (next === null || next === undefined ? prev : next)
   switch (parsed.type) {
     case 'GGA': {
-      // A sentence without a valid fix updates the status fields but never moves the position.
       const valid = hasValidPosition(parsed)
       return {
         ...fix,
@@ -240,7 +230,6 @@ export function applySentence(fix, parsed) {
       }
     }
     case 'RMC':
-      // Status V (void) means the receiver has no fix, so speed and time are not taken from it.
       if (!d.valid) return { ...fix, rmcValid: false }
       return {
         ...fix,

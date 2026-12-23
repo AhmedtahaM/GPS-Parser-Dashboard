@@ -1,17 +1,3 @@
-// CAMCO gps-pose packet: a small binary message, COBS-encoded, ended with one 0x00 byte.
-// Pure functions only: no browser or bridge calls.
-//
-// Before COBS:
-//   20
-//   22 08 "gps-pose"
-//   2a <payload length>
-//      12 <asset id length> <asset id ascii>
-//      19 <latitude double, little-endian, 8 bytes>
-//      21 <longitude double, little-endian, 8 bytes>
-//      29 <heading double, little-endian, 8 bytes>
-// Then the whole message is COBS-encoded and one 0x00 byte is added. That is the packet sent over TCP, as raw
-// bytes, with no newline and never converted to text.
-
 export const CAMCO_TOPIC = 'gps-pose'
 export const ASSET_ID_DEFAULT = 'itv008'
 export const ASSET_ID_MAX = 32
