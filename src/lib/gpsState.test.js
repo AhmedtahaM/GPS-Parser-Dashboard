@@ -141,7 +141,7 @@ describe('reduceLine with jumps and RMC status', () => {
     expect(jumped.heldJumps).toBe(1)
   })
 
-  it('accepts the new place once the jump repeats JUMP_CONFIRM_COUNT times in a row', () => {
+  it('holds the first three repeated jumps and accepts the fourth reading', () => {
     let state = reduceLine(INITIAL_GPS_STATE, FIX_GGA, 5000)
     for (let i = 1; i <= 3; i += 1) state = reduceLine(state, FAR_GGA, 5000 + i * 1000)
     expect(state.fix.latitude).toBeCloseTo(48.1173, 4)
@@ -151,6 +151,23 @@ describe('reduceLine with jumps and RMC status', () => {
     expect(state.fix.latitude).toBeCloseTo(49.1173, 4)
     expect(state.heldJumps).toBe(0)
   })
+
+  it('resets jump confirmation on a checksum-valid fix-quality failure', () => {
+    const valid = reduceLine(INITIAL_GPS_STATE, FIX_GGA, 5000)
+    let state = valid
+    for (let i = 1; i <= 3; i += 1) state = reduceLine(state, FAR_GGA, 5000 + i * 1000)
+    expect(state.heldJumps).toBe(3)
+    state = reduceLine(state, NO_FIX_GGA, 9000)
+    expect(state.hasFix).toBe(false)
+    expect(state.heldJumps).toBe(0)
+    state = reduceLine(state, FAR_GGA, 10000)
+    expect(state.heldJumps).toBe(1)
+    expect(state.lastValid).toBe(valid.lastValid)
+    expect(state.seq).toBe(valid.seq)
+  })
+
+  // The counter currently does not remember the held coordinates. Do not turn that gap into a passing requirement.
+  it.todo('does not confirm a fourth jump when it is unrelated to the three held positions')
 
   it('resets the held count when a normal reading arrives', () => {
     const valid = reduceLine(INITIAL_GPS_STATE, FIX_GGA, 5000)
@@ -224,6 +241,21 @@ describe('reduceLine position smoothing', () => {
     expect(state.recent).toHaveLength(1)
     expect(state.shown.latitude).toBeCloseTo(TRUE_SPOT.latitude, 6)
     expect(state.shown.longitude).toBeCloseTo(TRUE_SPOT.longitude, 6)
+  })
+
+  it('fills the initial window only with accepted fixes before it is full', () => {
+    const first = offsetMetres(TRUE_SPOT, 0, 0)
+    const second = offsetMetres(TRUE_SPOT, 20, 0)
+    const initial = reduceLine(INITIAL_GPS_STATE, NO_FIX_GGA, 1000)
+    expect(initial.shown).toBeNull()
+    expect(initial.recent).toEqual([])
+    const warming = reduceLine(initial, ggaAt(first), 2000)
+    const rejected = reduceLine(warming, NO_FIX_GGA, 3000)
+    expect(rejected.recent).toBe(warming.recent)
+    const partial = reduceLine(rejected, ggaAt(second), 4000)
+    expect(partial.recent).toHaveLength(2)
+    expect(partial.seq).toBe(2)
+    expect(distanceMeters(partial.shown, offsetMetres(TRUE_SPOT, 10, 0))).toBeLessThan(0.5)
   })
 
   it('averages the fixes in the window, and no more than SMOOTHING_WINDOW of them', () => {

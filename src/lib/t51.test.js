@@ -3,64 +3,70 @@ import { buildT51Packet, formatDegrees, utcParts, validateDeviceId } from './t51
 
 const SAMPLE_SENT = new Date(Date.UTC(2026, 11, 17, 9, 0, 10))
 const SAMPLE_FIX = { time: '09:00:04', latitude: 31.1845, longitude: 29.8676, heading: 36.49, speedKmh: 12 }
-const SAMPLE_RECORD = 'T51^PDSUP130657646' + '31.1845N' + '29.8676E' + '36.49' + '090004' + '171226' + 'EE' + '20261217090010'
+const GS = '\x1d'
+// Locks down the current serializer, not what the real receiver accepts.
+const SAMPLE_FIELDS = [
+  'T51', '^PDS', 'UP', '1', '30657646', '31.1845', 'N', '29.8676', 'E',
+  '36.49', '090004', '171226', '', 'E', 'E', '20261217090010',
+]
 const OPTS = { deviceId: '30657646', now: SAMPLE_SENT }
-
-// The record layout: header, device, lat, N/S, lng, E/W, heading, time, date, flag, stamp.
-const T51_PATTERN = /^T51\^PDSUP1(\d{4,16})(\d{2}\.\d{4})([NS])(\d{2}\.\d{4})([EW])(\d+\.\d{2})(\d{6})(\d{6})([A-Z]{2})(\d{14})$/
+const fieldsOf = (fix, opts = OPTS) => buildT51Packet(fix, opts).split(GS)
 
 describe('buildT51Packet', () => {
-  it('matches the sample record exactly for the sample fix', () => {
-    expect(buildT51Packet(SAMPLE_FIX, OPTS)).toBe(SAMPLE_RECORD)
+  it('writes the exact wire bytes with a four-field header, empty field and split flag', () => {
+    const packet = buildT51Packet(SAMPLE_FIX, OPTS)
+    expect(packet).toBe(SAMPLE_FIELDS.join(GS))
+    expect([...Buffer.from(packet)].filter((byte) => byte === 0x1d)).toHaveLength(15)
   })
 
-  it('has the same structure as the sample', () => {
-    const packet = buildT51Packet(SAMPLE_FIX, OPTS)
-    expect(packet).toMatch(T51_PATTERN)
-    expect(packet.startsWith('T51^PDSUP1')).toBe(true)
+  it('does not transmit the speed reading', () => {
+    expect(fieldsOf({ ...SAMPLE_FIX, speedKmh: 99 })).toEqual(SAMPLE_FIELDS)
   })
 
   it('uses N and E for positive coordinates', () => {
-    const packet = buildT51Packet({ ...SAMPLE_FIX, latitude: 1.5, longitude: 2.25 }, OPTS)
-    expect(packet).toMatch(/01\.5000N02\.2500E/)
+    expect(fieldsOf({ ...SAMPLE_FIX, latitude: 1.5, longitude: 2.25 }).slice(5, 9))
+      .toEqual(['01.5000', 'N', '02.2500', 'E'])
   })
 
-  it('uses S and W for negative coordinates', () => {
-    const packet = buildT51Packet({ ...SAMPLE_FIX, latitude: -31.1845, longitude: -29.8676 }, OPTS)
-    expect(packet).toMatch(/31\.1845S29\.8676W/)
+  it('uses separate S and W fields for negative coordinates', () => {
+    expect(fieldsOf({ ...SAMPLE_FIX, latitude: -31.1845, longitude: -29.8676 }).slice(5, 9))
+      .toEqual(['31.1845', 'S', '29.8676', 'W'])
   })
 
-  it('pads the degrees to two digits and keeps four decimals', () => {
-    const packet = buildT51Packet({ ...SAMPLE_FIX, latitude: 9.5, longitude: 5 }, OPTS)
-    expect(packet).toContain('30657646' + '09.5000N' + '05.0000E')
+  it('pads degrees to at least two digits and preserves a three-digit longitude', () => {
+    expect(fieldsOf({ ...SAMPLE_FIX, latitude: 9.5, longitude: 105 }).slice(5, 9))
+      .toEqual(['09.5000', 'N', '105.0000', 'E'])
     expect(formatDegrees(9.5)).toBe('09.5000')
     expect(formatDegrees(-5)).toBe('05.0000')
   })
 
-  it('pads the heading to two decimals and keeps it in 0 to 360', () => {
-    expect(buildT51Packet({ ...SAMPLE_FIX, heading: 0 }, OPTS)).toMatch(/29\.8676E0\.00090004/)
-    expect(buildT51Packet({ ...SAMPLE_FIX, heading: 214.7 }, OPTS)).toMatch(/29\.8676E214\.70090004/)
-    expect(buildT51Packet({ ...SAMPLE_FIX, heading: 370 }, OPTS)).toMatch(/29\.8676E10\.00090004/)
+  it('pads heading to two decimals and wraps angles outside 0 to 360', () => {
+    expect(fieldsOf({ ...SAMPLE_FIX, heading: 0 })[9]).toBe('0.00')
+    expect(fieldsOf({ ...SAMPLE_FIX, heading: 214.7 })[9]).toBe('214.70')
+    expect(fieldsOf({ ...SAMPLE_FIX, heading: 370 })[9]).toBe('10.00')
+    expect(fieldsOf({ ...SAMPLE_FIX, heading: -10 })[9]).toBe('350.00')
   })
 
   it('uses 0.00 when the fix has no course yet', () => {
-    expect(buildT51Packet({ ...SAMPLE_FIX, heading: null }, OPTS)).toMatch(/29\.8676E0\.00090004/)
+    expect(fieldsOf({ ...SAMPLE_FIX, heading: null })[9]).toBe('0.00')
   })
 
-  it('takes the time field from the fix, and the date and stamp from UTC', () => {
-    const packet = buildT51Packet({ ...SAMPLE_FIX, time: '23:59:58' }, { ...OPTS, now: new Date(Date.UTC(2027, 0, 2, 0, 0, 1)) })
-    expect(packet).toBe('T51^PDSUP130657646' + '31.1845N' + '29.8676E' + '36.49' + '235958' + '020127' + 'EE' + '20270102000001')
+  it('takes time from the fix, and date and stamp from UTC even across midnight', () => {
+    const fields = fieldsOf({ ...SAMPLE_FIX, time: '23:59:58' }, { ...OPTS, now: new Date(Date.UTC(2027, 0, 2, 0, 0, 1)) })
+    expect(fields.slice(10)).toEqual(['235958', '020127', '', 'E', 'E', '20270102000001'])
   })
 
-  it('uses a forced time field when one is set', () => {
-    const packet = buildT51Packet(SAMPLE_FIX, { ...OPTS, timeField: '111111' })
-    expect(packet).toBe(SAMPLE_RECORD.replace('090004', '111111'))
+  it('uses a six-digit time override when one is set', () => {
+    expect(fieldsOf(SAMPLE_FIX, { ...OPTS, timeField: '111111' })[10]).toBe('111111')
   })
 
-  it('uses the flag and header from the options', () => {
-    const packet = buildT51Packet(SAMPLE_FIX, { ...OPTS, flag: 'AB', header: 'T51^X' })
-    expect(packet.startsWith('T51^X30657646')).toBe(true)
-    expect(packet).toContain('171226AB20261217')
+  it('falls back to the UTC send time if the fix and override have no valid time', () => {
+    expect(fieldsOf({ ...SAMPLE_FIX, time: '' }, { ...OPTS, timeField: '123' })[10]).toBe('090010')
+  })
+
+  it('uses the custom header as one field and splits the custom flag', () => {
+    const fields = fieldsOf(SAMPLE_FIX, { ...OPTS, flag: 'AB', header: 'T51^X' })
+    expect(fields).toEqual(['T51^X', ...SAMPLE_FIELDS.slice(4, 13), 'A', 'B', '20261217090010'])
   })
 
   it('returns null without a position', () => {

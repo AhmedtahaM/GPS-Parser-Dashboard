@@ -71,7 +71,11 @@ describe('T51 packet and line ending', () => {
   const OPTS = { deviceId: '30657646', now: new Date(Date.UTC(2026, 11, 17, 9, 0, 10)) }
 
   it('builds the T51 record from the fix', () => {
-    expect(buildPacket('t51', T51_FIX, '', OPTS)).toBe('T51^PDSUP130657646' + '31.1845N' + '29.8676E' + '36.49' + '090004' + '171226' + 'EE' + '20261217090010')
+    const record = [
+      'T51', '^PDS', 'UP', '1', '30657646', '31.1845', 'N', '29.8676', 'E',
+      '36.49', '090004', '171226', '', 'E', 'E', '20261217090010',
+    ].join('\x1d')
+    expect(buildPacket('t51', T51_FIX, '', OPTS)).toBe(record)
   })
 
   it('gives no newline for T51 unless the setting is on, and a newline for JSON and NMEA', () => {
